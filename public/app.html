@@ -194,6 +194,14 @@ body { --pal-w: 216px; --insp-w: 320px; }
 .list-row { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
 .list-row.current { border-color: var(--accent); }
 .list-row small { color: var(--muted); display: block; font-size: 12px; }
+.vsdx-sum { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); font-size: 13px; }
+.vsdx-sum b { font-size: 15px; }
+.vsdx-types { display: flex; flex-wrap: wrap; gap: 6px; }
+.vsdx-types span { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px 2px 2px; border: 1px solid var(--line); border-radius: 99px; background: var(--panel); font-size: 12px; }
+.vsdx-types .tile { width: 20px; height: 20px; border-radius: 99px; }
+.vsdx-types .tile svg { width: 14px; height: 14px; }
+.vsdx-opt { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; line-height: 1.45; }
+.vsdx-opt input { margin-top: 3px; }
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--fg); color: var(--bg); padding: 8px 14px; border-radius: 8px; font-size: 13px; z-index: 60; max-width: calc(100% - 32px); }
 
 /* SVG diagram */
@@ -361,6 +369,8 @@ body.insp-hidden { --insp-w: 0px; }
     <div class="grp">
       <button class="btn" id="filesBtn" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H10l2 2h7.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>ผังทั้งหมด</button>
       <button class="btn" id="jsonBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4H7a2 2 0 0 0-2 2v4l-2 2 2 2v4a2 2 0 0 0 2 2h1M16 4h1a2 2 0 0 1 2 2v4l2 2-2 2v4a2 2 0 0 1-2 2h-1"/></svg>บันทึก JSON</button>
+      <button class="btn edit-only" id="vsdxBtn" title="นำเข้าไฟล์ Microsoft Visio (.vsdx)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M12 11v6M9 14l3 3 3-3"/></svg>นำเข้า Visio</button>
+      <input type="file" id="vsdxFile" accept=".vsdx,.vsdm,.vsd,application/vnd.ms-visio.drawing" hidden>
       <select id="exportSel" class="sel-sm" aria-label="ส่งออก">
         <option value="">ส่งออก…</option>
         <option value="png">รูปภาพ PNG</option>
@@ -424,6 +434,10 @@ body.insp-hidden { --insp-w: 0px; }
       <button class="btn" data-close>ปิด</button>
     </div>
   </div>
+</div>
+
+<div class="overlay" id="vsdxModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="vsdxTitle" id="vsdxBody"></div>
 </div>
 
 <div class="overlay" id="filesModal" hidden>
@@ -1815,7 +1829,7 @@ const STATIC_TEXT = [
   ["#modeZone", "text", "วาดโซน", "Draw zone"], ["#modeZone", "title", "วาดโซน / VLAN (Z)", "Draw a zone / VLAN (Z)"],
   ["#undoBtn .hide-sm", "text", "ย้อน", "Undo"], ["#undoBtn", "title", "ย้อนกลับ (Ctrl+Z)", "Undo (Ctrl+Z)"],
   ["#redoBtn .hide-sm", "text", "ทำซ้ำ", "Redo"], ["#redoBtn", "title", "ทำซ้ำ (Ctrl+Y)", "Redo (Ctrl+Y)"],
-  ["#filesBtn", "text", "ผังทั้งหมด", "All diagrams"], ["#jsonBtn", "text", "บันทึก JSON", "Save JSON"],
+  ["#filesBtn", "text", "ผังทั้งหมด", "All diagrams"], ["#vsdxBtn", "text", "นำเข้า Visio", "Import Visio"], ["#vsdxBtn", "title", "นำเข้าไฟล์ Microsoft Visio (.vsdx)", "Import a Microsoft Visio file (.vsdx)"], ["#jsonBtn", "text", "บันทึก JSON", "Save JSON"],
   ["#exportSel", "aria-label", "ส่งออก", "Export"], ['#exportSel option[value=""]', "text", "ส่งออก…", "Export…"],
   ['#exportSel option[value="png"]', "text", "รูปภาพ PNG", "PNG image"], ['#exportSel option[value="svg"]', "text", "รูปภาพ SVG", "SVG image"],
   ['#exportSel option[value="csv"]', "text", "รายการอุปกรณ์ CSV", "Device list (CSV)"], ['#exportSel option[value="json"]', "text", "ไฟล์ผัง JSON", "Diagram file (JSON)"],
@@ -2856,6 +2870,477 @@ $("#jsonCopy").onclick = async () => {
   catch (e) { ta.focus(); ta.select(); toast(L("เลือกข้อความแล้ว กด Ctrl+C เพื่อคัดลอก", "Text selected. Press Ctrl+C to copy.")); }
 };
 $("#jsonSave").onclick = () => saveFile(safeName("json"), JSON.stringify(doc, null, 2), "application/json");
+/* ---------- Visio import ----------
+   A .vsdx file is a ZIP of XML parts. It is read entirely in the browser:
+   the ZIP directory by hand, deflated parts with DecompressionStream, the XML with DOMParser.
+   Each page becomes a diagram: 2-D shapes become devices (type guessed from the stencil
+   master name, shape name and text) or zones (Visio containers and large boxes that hold
+   other shapes), and connectors glued to shapes become links. Legacy binary .vsd is not read. */
+const VSDX_MAX_FILE = 40 * 1024 * 1024, VSDX_MAX_PART = 60 * 1024 * 1024;
+async function vsdxUnzip(buf) {
+  const u8 = new Uint8Array(buf), dv = new DataView(buf);
+  let eocd = -1;
+  for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65558); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw new Error("notzip");
+  const count = dv.getUint16(eocd + 10, true), dec = new TextDecoder();
+  let p = dv.getUint32(eocd + 16, true);
+  const entries = new Map();
+  for (let k = 0; k < count && p + 46 <= u8.length; k++) {
+    if (dv.getUint32(p, true) !== 0x02014b50) break;
+    const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true), usize = dv.getUint32(p + 24, true);
+    const nlen = dv.getUint16(p + 28, true), xlen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true), off = dv.getUint32(p + 42, true);
+    const name = dec.decode(u8.subarray(p + 46, p + 46 + nlen)).replace(/\\/g, "/").replace(/^\/+/, "");
+    entries.set(name.toLowerCase(), { name, method, csize, usize, off });
+    p += 46 + nlen + xlen + clen;
+  }
+  const cache = new Map();
+  async function read(path) {
+    const e = entries.get(String(path).toLowerCase());
+    if (!e) return null;
+    if (cache.has(e.name)) return cache.get(e.name);
+    if (e.usize > VSDX_MAX_PART) throw new Error("toolarge");
+    const lh = e.off;
+    if (dv.getUint32(lh, true) !== 0x04034b50) throw new Error("badzip");
+    const start = lh + 30 + dv.getUint16(lh + 26, true) + dv.getUint16(lh + 28, true);
+    const raw = u8.subarray(start, start + e.csize);
+    let out;
+    if (e.method === 0) out = raw;
+    else if (e.method === 8) {
+      if (typeof DecompressionStream !== "function") throw new Error("nodecomp");
+      out = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
+    } else throw new Error("method");
+    const txt = dec.decode(out);
+    cache.set(e.name, txt);
+    return txt;
+  }
+  return { read, has: (path) => entries.has(String(path).toLowerCase()), names: () => [...entries.values()].map((e) => e.name) };
+}
+function vsdxXml(txt) {
+  if (txt == null) return null;
+  const x = new DOMParser().parseFromString(txt, "application/xml");
+  if (x.getElementsByTagName("parsererror").length) return null;
+  return x;
+}
+// child elements by local name (Visio parts use a default namespace)
+const vKids = (el, name) => (el ? [...el.children].filter((c) => c.localName === name) : []);
+const vKid = (el, name) => (el ? [...el.children].find((c) => c.localName === name) || null : null);
+// relationships file of a part: { rId: absolute path }
+async function vsdxRels(zip, partPath) {
+  const dir = partPath.replace(/[^/]*$/, ""), file = partPath.slice(dir.length);
+  const x = vsdxXml(await zip.read(dir + "_rels/" + file + ".rels"));
+  const out = {};
+  if (!x) return out;
+  for (const r of x.getElementsByTagName("*")) {
+    if (r.localName !== "Relationship") continue;
+    let t = r.getAttribute("Target") || "";
+    if (t.startsWith("/")) t = t.slice(1);
+    else { const parts = (dir + t).split("/"), st = []; for (const s of parts) { if (s === "..") st.pop(); else if (s !== ".") st.push(s); } t = st.join("/"); }
+    out[r.getAttribute("Id")] = t;
+  }
+  return out;
+}
+const relIdOf = (el) => { const r = vKid(el, "Rel"); return r && (r.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id") || r.getAttribute("r:id")); };
+
+// Read the whole drawing into plain page objects, ready for vsdxBuild.
+async function vsdxRead(buf) {
+  const zip = await vsdxUnzip(buf);
+  // masters: id -> { names, shapes: Map(shapeId -> Shape element), top: first top-level shape }
+  const masters = new Map();
+  const mx = vsdxXml(await zip.read("visio/masters/masters.xml"));
+  if (mx) {
+    const rels = await vsdxRels(zip, "visio/masters/masters.xml");
+    for (const m of vKids(mx.documentElement, "Master")) {
+      const rec = { names: [m.getAttribute("NameU"), m.getAttribute("Name")].filter(Boolean), shapes: new Map(), top: null };
+      const path = rels[relIdOf(m)];
+      const cx = path && vsdxXml(await zip.read(path));
+      if (cx) {
+        const tops = vKids(vKid(cx.documentElement, "Shapes"), "Shape");
+        rec.top = tops[0] || null;
+        for (const s of cx.getElementsByTagName("*")) if (s.localName === "Shape") rec.shapes.set(s.getAttribute("ID"), s);
+      }
+      masters.set(m.getAttribute("ID"), rec);
+    }
+  }
+  const px = vsdxXml(await zip.read("visio/pages/pages.xml"));
+  const pages = [];
+  if (px) {
+    const rels = await vsdxRels(zip, "visio/pages/pages.xml");
+    for (const pg of vKids(px.documentElement, "Page")) {
+      if (pg.getAttribute("Background") === "1") continue;
+      const path = rels[relIdOf(pg)];
+      const x = path && vsdxXml(await zip.read(path));
+      if (!x) continue;
+      const sheet = vKid(pg, "PageSheet");
+      const cellV = (el, n) => { const c = vKids(el, "Cell").find((c) => c.getAttribute("N") === n); return c ? c.getAttribute("V") : null; };
+      pages.push({ name: pg.getAttribute("Name") || pg.getAttribute("NameU") || "", height: +cellV(sheet, "PageHeight") || 11, xml: x });
+    }
+  }
+  if (!pages.length) {
+    // no page index: fall back to whatever page parts exist
+    for (const n of zip.names().filter((n) => /^visio\/pages\/page\d+\.xml$/i.test(n)).sort((a, b) => parseInt(a.replace(/\D/g, "")) - parseInt(b.replace(/\D/g, "")))) {
+      const x = vsdxXml(await zip.read(n));
+      if (x) pages.push({ name: n.replace(/^.*\//, "").replace(/\.xml$/i, ""), height: 11, xml: x });
+    }
+  }
+  if (!pages.length) throw new Error("nopages");
+  return { masters, pages };
+}
+
+// Device type from any text describing a shape. Order matters: specific names first.
+const VSDX_TYPE_RULES = [
+  ["wlc", /\bwlc\b|wireless\s*(lan\s*)?controller|wi-?fi\s*controller|ตัวควบคุมไร้สาย/i],
+  ["mediaconverter", /media\s*convert|fib(er|re)\s*convert|มีเดียคอนเวอร์เตอร์/i],
+  ["loadbalancer", /load\s*-?balanc|\bf5\b|big-?ip|\badc\b|\bslb\b|\bglb\b|โหลดบาลานซ์/i],
+  ["firewall", /fire\s*wall|\bfw\b|\bngfw\b|\basa\b|forti(gate|net)|palo\s*alto|checkpoint|sophos|\butm\b|ไฟร์วอลล์/i],
+  ["database", /data\s*base|\bdb\b|\bsql\b|oracle|mysql|postgres|mongo|ฐานข้อมูล/i],
+  ["storage", /storage|\bnas\b|\bsan\b|disk\s*array|tape|backup\s*(device|appliance)|สตอเรจ/i],
+  ["ap", /access\s*point|\bw?ap\b|wireless|wi-?fi|แอคเซสพอยต์/i],
+  ["coreswitch", /core|layer\s*-?3|\bl3\b|multi-?layer|distribution|คอร์สวิตช์/i],
+  ["switch", /switch|\bhub\b|\bsw\b|สวิตช์/i],
+  ["router", /router|\brtr\b|gateway|เราเตอร์/i],
+  ["internet", /internet|cloud|\bisp\b|\bwan\b|\bmpls\b|อินเทอร์เน็ต|คลาวด์/i],
+  ["camera", /camera|cctv|\bnvr\b|\bdvr\b|\bipc\b|กล้อง/i],
+  ["phone", /phone|telephone|voip|\bsip\b|โทรศัพท์/i],
+  ["printer", /printer|\bmfp\b|plotter|copier|เครื่องพิมพ์/i],
+  ["ups", /\bups\b|power\s*supply|เครื่องสำรองไฟ/i],
+  ["laptop", /laptop|notebook|portable|โน้ตบุ๊ก/i],
+  ["server", /server|\bhost\b|\besxi?\b|hyper-?v|nutanix|proxmox|\bvm\b|virtual\s*machine|mainframe|blade|rack\s*mount|เซิร์ฟเวอร์/i],
+  ["pc", /\bpc\b|computer|workstation|desktop|terminal|client|tablet|คอมพิวเตอร์/i],
+];
+const vsdxGuessType = (texts) => {
+  let found = null;
+  for (const t of texts) { if (!t) continue; for (const [type, re] of VSDX_TYPE_RULES) if (re.test(t)) { found = type; break; } if (found) break; }
+  // a generic stencil (Switch, Server, AP) with text that names a more specific kind takes that kind
+  const finer = { switch: ["coreswitch"], ap: ["wlc"], server: ["database", "storage", "loadbalancer", "firewall"], router: ["firewall"] }[found];
+  if (finer) for (const t of texts) for (const f of finer) if (t && VSDX_TYPE_RULES.find(([k]) => k === f)[1].test(t)) return f;
+  return found;
+};
+const VSDX_ZONE_RE = /container|zone|vlan|boundary|frame|subnet|\bdmz\b|segment|swim\s*lane|\blane\b|\barea\b|\bsite\b|building|floor|room|rack|โซน|พื้นที่|อาคาร|ชั้น/i;
+const VSDX_LINK_RULES = [["fiber", /fib(er|re)|optic|\bsfp\b|\bom\d\b|\bos\d\b|\bsm\b|\bmm\b|10g|25g|40g|100g/i], ["vpn", /vpn|tunnel|ipsec|gre\b/i], ["wan", /\bwan\b|mpls|leased|lease line|internet|isp|\be1\b|\bt1\b/i], ["wifi", /wireless|wi-?fi|radio|ไร้สาย/i]];
+const vsdxCleanName = (s) => String(s || "").replace(/\.\d+$/, "").trim();
+const CIDR_MASK = (bits) => { const b = Math.max(0, Math.min(32, bits)); const n = b ? (~0 << (32 - b)) >>> 0 : 0; return [24, 16, 8, 0].map((s) => (n >>> s) & 255).join("."); };
+
+// Turn one page into { nodes, links, zones, unknown } in Visio inches (y up), before scaling.
+function vsdxPageItems(page, masters) {
+  const x = page.xml, root = x.documentElement;
+  // a shape's master copy: top-level instance -> master's first shape; sub-shape -> master shape by MasterShape id
+  const masterOf = (s, inheritedMaster) => {
+    const mid = s.getAttribute("Master") || inheritedMaster;
+    const m = mid && masters.get(mid);
+    if (!m) return { rec: m || null, shape: null };
+    if (s.getAttribute("Master")) return { rec: m, shape: m.top };
+    const ms = s.getAttribute("MasterShape");
+    return { rec: m, shape: ms ? m.shapes.get(ms) || null : null };
+  };
+  const cellOf = (el, n) => vKids(el, "Cell").find((c) => c.getAttribute("N") === n) || null;
+  const cell = (s, ms, n) => { const c = cellOf(s, n) || (ms && cellOf(ms, n)); return c ? c.getAttribute("V") : null; };
+  const num = (s, ms, n, d) => { const v = parseFloat(cell(s, ms, n)); return isFinite(v) ? v : d; };
+  const textOf = (s, ms) => {
+    const t = vKid(s, "Text") || (ms && vKid(ms, "Text"));
+    return t ? t.textContent.replace(/[\u2028\u2029\r]/g, "\n").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffc]/g, "").split("\n").map((l) => l.trim()).filter(Boolean) : [];
+  };
+  const section = (s, ms, n) => {
+    const rows = new Map();
+    for (const src of [ms, s]) {
+      if (!src) continue;
+      for (const sec of vKids(src, "Section")) {
+        if (sec.getAttribute("N") !== n) continue;
+        for (const r of vKids(sec, "Row")) {
+          const key = r.getAttribute("N") || r.getAttribute("IX"), prev = rows.get(key) || {};
+          const val = cellOf(r, "Value"), lab = cellOf(r, "Label");
+          rows.set(key, { name: key, label: lab ? lab.getAttribute("V") : prev.label, value: val ? val.getAttribute("V") : prev.value, del: r.getAttribute("Del") === "1" });
+        }
+      }
+    }
+    return [...rows.values()].filter((r) => !r.del);
+  };
+  // gather every shape with page coordinates; groups are kept as one device when they look like one
+  const items = [], byId = new Map();
+  const isOneD = (s, ms) => cell(s, ms, "BeginX") != null || cell(s, ms, "ObjType") === "2";
+  function walk(shapesEl, parent, inheritedMaster) {
+    for (const s of vKids(shapesEl, "Shape")) {
+      const { rec, shape: ms } = masterOf(s, inheritedMaster);
+      const w = num(s, ms, "Width", 0), h = num(s, ms, "Height", 0);
+      const pinX = num(s, ms, "PinX", 0), pinY = num(s, ms, "PinY", 0);
+      const locX = num(s, ms, "LocPinX", w / 2), locY = num(s, ms, "LocPinY", h / 2);
+      // a sub-shape's pin is relative to its group's bottom-left corner
+      const cx = parent ? parent.left + pinX : pinX, cy = parent ? parent.bottom + pinY : pinY;
+      const names = [...(rec && s.getAttribute("Master") ? rec.names : []), vsdxCleanName(s.getAttribute("NameU")), vsdxCleanName(s.getAttribute("Name"))].filter(Boolean);
+      const it = {
+        id: s.getAttribute("ID"), parent, el: s, ms, names, text: textOf(s, ms), oneD: isOneD(s, ms),
+        x: cx - locX + w / 2, y: cy - locY + h / 2, w: Math.abs(w), h: Math.abs(h),
+        left: cx - locX, bottom: cy - locY, kids: [],
+        props: section(s, ms, "Property"), user: section(s, ms, "User"),
+        hidden: cell(s, ms, "Visible") === "0" || (cell(s, ms, "NoShow") === "1"),
+      };
+      if (it.oneD) {
+        const bx = parseFloat(cell(s, ms, "BeginX")), by = parseFloat(cell(s, ms, "BeginY")), ex = parseFloat(cell(s, ms, "EndX")), ey = parseFloat(cell(s, ms, "EndY"));
+        const ox = parent ? parent.left : 0, oy = parent ? parent.bottom : 0;
+        it.begin = isFinite(bx) && isFinite(by) ? { x: bx + ox, y: by + oy } : null;
+        it.end = isFinite(ex) && isFinite(ey) ? { x: ex + ox, y: ey + oy } : null;
+        // number of drawn segments decides straight vs right-angle
+        let segs = 0;
+        for (const src of [s, ms]) { if (!src || segs) continue; for (const g of vKids(src, "Section")) if (g.getAttribute("N") === "Geometry") segs += vKids(g, "Row").filter((r) => /LineTo|ArcTo/.test(r.getAttribute("T") || "")).length; }
+        it.segs = segs;
+      }
+      it.type = it.oneD ? null : vsdxGuessType([...names, ...it.text]);
+      byId.set(it.id, it);
+      if (parent) parent.kids.push(it);
+      items.push(it);
+      const sub = vKid(s, "Shapes");
+      if (sub) walk(sub, it, s.getAttribute("Master") || inheritedMaster);
+    }
+  }
+  walk(vKid(root, "Shapes"), null, null);
+  const isContainer = (it) => it.user.some((r) => /msvStructureType/i.test(r.name) && /container/i.test(r.value || "")) || it.names.some((n) => /container/i.test(n));
+  // Decide what each top-level shape is. A group whose own name says what it is stays one device;
+  // a plain group that holds devices is opened up so its members count on their own.
+  const devs = [], zones = [], lines = [], others = [];
+  const ownerOf = new Map(); // shape id -> device/zone item that represents it
+  function classify(it) {
+    if (it.hidden) return;
+    if (it.oneD) { lines.push(it); return; }
+    const kidsTyped = it.kids.some(function typed(k) { return (!k.oneD && k.type) || k.kids.some(typed); });
+    if (isContainer(it) && it.w > 0.5 && it.h > 0.5) { zones.push(it); return; }
+    if (it.type && !(it.kids.length && !it.names.length && kidsTyped)) { devs.push(it); mark(it, it); return; }
+    if (it.kids.length && kidsTyped) { for (const k of it.kids) classify(k); return; }
+    others.push(it); mark(it, it);
+  }
+  function mark(it, owner) { ownerOf.set(it.id, owner); for (const k of it.kids) mark(k, owner); }
+  for (const it of items.filter((i) => !i.parent)) classify(it);
+  // untyped boxes that hold devices, or are named like an area, become zones
+  const inside = (z, p) => p.x > z.x - z.w / 2 && p.x < z.x + z.w / 2 && p.y > z.y - z.h / 2 && p.y < z.y + z.h / 2;
+  const areas = devs.map((d) => d.w * d.h).sort((a, b) => a - b), medArea = areas.length ? areas[areas.length >> 1] : 0.5;
+  for (const o of others.slice()) {
+    const holds = devs.filter((d) => d !== o && inside(o, d)).length;
+    const named = o.names.some((n) => VSDX_ZONE_RE.test(n)) || o.text.some((t) => VSDX_ZONE_RE.test(t));
+    if ((holds >= 1 && o.w * o.h >= medArea * 3) || (named && o.w > 1.2 && o.h > 0.8 && o.w * o.h >= medArea * 3)) {
+      zones.push(o); others.splice(others.indexOf(o), 1); ownerOf.set(o.id, o);
+    }
+  }
+  for (const z of zones) ownerOf.set(z.id, z);
+  // links: glue from the page's Connects, else the shape under each loose end
+  const glue = new Map();
+  for (const c of vKids(vKid(root, "Connects"), "Connect")) {
+    const from = c.getAttribute("FromSheet"), to = c.getAttribute("ToSheet"), fc = c.getAttribute("FromCell") || "";
+    if (!glue.has(from)) glue.set(from, {});
+    const g = glue.get(from);
+    if (/^Begin/i.test(fc)) g.a = to; else if (/^End/i.test(fc)) g.b = to; else if (!g.a) g.a = to; else if (!g.b) g.b = to;
+  }
+  const targets = [...devs, ...others, ...zones];
+  const near = (p) => {
+    if (!p) return null;
+    let best = null, bd = Infinity;
+    for (const t of targets) {
+      const dx = Math.max(Math.abs(p.x - t.x) - t.w / 2, 0), dy = Math.max(Math.abs(p.y - t.y) - t.h / 2, 0), d = Math.hypot(dx, dy);
+      // a zone only catches an end that sits on its border, not one that is merely inside it
+      if (zones.includes(t) && inside(t, p) && Math.min(Math.abs(p.x - (t.x - t.w / 2)), Math.abs(p.x - (t.x + t.w / 2)), Math.abs(p.y - (t.y - t.h / 2)), Math.abs(p.y - (t.y + t.h / 2))) > 0.15) continue;
+      const score = d + (zones.includes(t) ? 0.05 : 0);
+      if (score < bd) { bd = score; best = t; }
+    }
+    return bd <= 0.3 ? best : null;
+  };
+  const links = [];
+  let loose = 0;
+  for (const ln of lines) {
+    const g = glue.get(ln.id) || {};
+    const a = (g.a && ownerOf.get(g.a)) || near(ln.begin), b = (g.b && ownerOf.get(g.b)) || near(ln.end);
+    if (!a || !b || a === b) { loose++; continue; }
+    const words = [...ln.names, ...ln.text].join(" ");
+    const kind = (VSDX_LINK_RULES.find(([, re]) => re.test(words)) || ["eth"])[0];
+    const dyn = ln.names.some((n) => /dynamic connector|ตัวเชื่อมต่อแบบไดนามิก/i.test(n));
+    links.push({ a, b, kind, label: ln.text.join(" ").slice(0, 120), route: ln.segs >= 2 || (dyn && !ln.segs) ? "elbow" : "straight" });
+  }
+  // unknown shapes that a link touches are clearly part of the network; the rest are notes and decoration
+  const linked = new Set(links.flatMap((l) => [l.a, l.b]));
+  const unknownLinked = others.filter((o) => linked.has(o));
+  const unknownLoose = others.filter((o) => !linked.has(o) && o.text.length);
+  return { devs, zones, links, unknownLinked, unknownLoose, loose };
+}
+
+// Map one Visio device shape onto a NetPlan node's fields.
+function vsdxNodeFields(it, type) {
+  const n = { name: "", ip: "", mask: "", gateway: "", vlan: "", mac: "", vendor: "", model: "", serial: "", os: "", notes: "", extra: {}, custom: [] };
+  const key = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9ก-๙]/g, "");
+  const MAP = { ipaddress: "ip", ip: "ip", ipv4: "ip", ipv4address: "ip", subnetmask: "mask", subnet: "mask", netmask: "mask", mask: "mask", defaultgateway: "gateway", gateway: "gateway",
+    vlan: "vlan", vlanid: "vlan", macaddress: "mac", mac: "mac", manufacturer: "vendor", vendor: "vendor", brand: "vendor", productnumber: "model", partnumber: "model", model: "model", modelnumber: "model",
+    serialnumber: "serial", serial: "serial", sn: "serial", operatingsystem: "os", os: "os", firmware: "os", hostname: "name", networkname: "name", devicename: "name", name: "name" };
+  const EXTRA = { cpu: "cpu", processor: "cpu", memory: "ram", ram: "ram", harddrivesize: "disk", disk: "disk", storage: "disk", ports: "ports", numberofports: "ports", ssid: "ssid" };
+  const allowed = new Set(TYPES[type].extra);
+  for (const p of it.props) {
+    const v = String(p.value ?? "").trim();
+    if (!v || v === "0" && /number|count/i.test(p.name)) continue;
+    const f = MAP[key(p.name)] || MAP[key(p.label)], e = EXTRA[key(p.name)] || EXTRA[key(p.label)];
+    if (f && !n[f]) n[f] = v.slice(0, 200);
+    else if (e && allowed.has(e) && !n.extra[e]) n.extra[e] = v.slice(0, 200);
+    else if (n.custom.length < 30) n.custom.push({ k: String(p.label || p.name).slice(0, 80), v: v.slice(0, 500) });
+  }
+  // text on the shape: IP lines fill the address, the first other line is the name, the rest are notes
+  const IP = /\b((?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3})(?:\s*\/\s*(\d{1,2}))?\b/;
+  const rest = [];
+  for (const line of it.text) {
+    const m = line.match(IP);
+    const vl = line.match(/^vlan\s*[:#-]?\s*(\d{1,4})\b/i);
+    if (m && !n.ip) {
+      n.ip = m[1];
+      if (m[2] && !n.mask) n.mask = CIDR_MASK(+m[2]);
+      const left = line.replace(m[0], "").replace(/^(ip(v4)?( address)?|mgmt|management)\s*[:=-]?\s*/i, "").replace(/[\s:=-]+$/, "").trim();
+      if (left && !n.name && !rest.length) rest.push(left);
+    } else if (vl && !n.vlan) n.vlan = vl[1];
+    else rest.push(line);
+  }
+  if (!n.name && rest.length) n.name = rest.shift();
+  if (rest.length) n.notes = rest.join("\n");
+  n.name = n.name.slice(0, 120); n.notes = n.notes.slice(0, 2000);
+  return n;
+}
+
+// Build a NetPlan diagram from a parsed page. Visio works in inches with y going up;
+// the page is flipped and scaled so devices sit at least about a device-width apart.
+function vsdxBuild(read, pageIdx, title, opts) {
+  const page = read.pages[pageIdx], r = vsdxPageItems(page, read.masters);
+  const asDev = [...r.devs, ...(opts.unknown ? [...r.unknownLinked, ...r.unknownLoose] : r.unknownLinked)];
+  // spacing: median distance to the nearest other device
+  const nn = asDev.map((a) => Math.min(...asDev.filter((b) => b !== a).map((b) => Math.hypot(a.x - b.x, a.y - b.y)))).filter((d) => isFinite(d) && d > 0).sort((a, b) => a - b);
+  const med = nn.length ? nn[nn.length >> 1] : 1.5;
+  const k = Math.min(400, Math.max(96, 130 / med));
+  const X = (v) => Math.round(v * k / 10) * 10, Y = (v) => Math.round((page.height - v) * k / 10) * 10;
+  const nodes = [], zones = [], links = [], idOf = new Map(), counts = {};
+  const used = new Set();
+  for (const it of asDev) {
+    const type = it.type || "server";
+    const f = vsdxNodeFields(it, type);
+    const id = uid("n");
+    let name = f.name || TYPES[type].label, i = 2;
+    while (used.has(name)) name = (f.name || TYPES[type].label) + " " + i++;
+    used.add(name);
+    if (!it.type) f.notes = [L("นำเข้าจาก Visio (ไม่ทราบชนิด", "Imported from Visio (type unknown") + (it.names[0] ? ": " + it.names[0] : "") + ")", f.notes].filter(Boolean).join("\n");
+    nodes.push({ ...f, id, type, name, x: X(it.x), y: Y(it.y), status: "active" });
+    idOf.set(it, id);
+    counts[type] = (counts[type] || 0) + 1;
+  }
+  for (const z of r.zones) {
+    const id = uid("z");
+    zones.push({ id, name: (z.text.join(" ") || vsdxCleanName(z.names[z.names.length - 1]) || L("โซน", "Zone")).slice(0, 120), notes: "", color: "blue", x: X(z.x - z.w / 2), y: Y(z.y + z.h / 2), w: Math.max(60, Math.round(z.w * k / 10) * 10), h: Math.max(40, Math.round(z.h * k / 10) * 10) });
+    idOf.set(z, id);
+  }
+  let dropped = r.loose;
+  for (const l of r.links) {
+    const from = idOf.get(l.a), to = idOf.get(l.b);
+    if (!from || !to) { dropped++; continue; }
+    links.push({ id: uid("l"), from, to, kind: l.kind, route: l.route, label: l.label, fromPort: "", toPort: "", notes: "" });
+  }
+  // the biggest zones go first so smaller ones are drawn on top
+  zones.sort((a, b) => b.w * b.h - a.w * a.h);
+  // move everything so the top-left item sits near the origin
+  const xs = [...nodes.map((n) => n.x - 60), ...zones.map((z) => z.x)], ys = [...nodes.map((n) => n.y - 60), ...zones.map((z) => z.y)];
+  const dx = xs.length ? 60 - Math.min(...xs) : 0, dy = ys.length ? 60 - Math.min(...ys) : 0;
+  for (const n of nodes) { n.x = Math.round((n.x + dx) / 10) * 10; n.y = Math.round((n.y + dy) / 10) * 10; }
+  for (const z of zones) { z.x = Math.round((z.x + dx) / 10) * 10; z.y = Math.round((z.y + dy) / 10) * 10; }
+  return { doc: { version: 1, title, area: doc.area || "", nodes, links, zones }, counts, skipped: opts.unknown ? 0 : r.unknownLoose.length, dropped };
+}
+
+let vsdx = null; // { file, read, page, unknown, target }
+function vsdxError(err) {
+  const c = err && err.message;
+  if (c === "legacy") return L("ไฟล์ .vsd เป็นรูปแบบเก่าของ Visio (ก่อน 2013) ซึ่งยังนำเข้าไม่ได้ กรุณาเปิดใน Visio แล้วเลือก File › Save As › Visio Drawing (*.vsdx) ก่อน แล้วนำเข้าไฟล์ .vsdx นั้น", "The .vsd format is the old Visio format (before 2013) and can't be imported. Open it in Visio, choose File › Save As › Visio Drawing (*.vsdx), then import that file.");
+  if (c === "toolarge") return L("ไฟล์ใหญ่เกินไป (เกิน 40 MB)", "The file is too large (over 40 MB).");
+  if (c === "nodecomp") return L("เบราว์เซอร์นี้เก่าเกินไปสำหรับการนำเข้า กรุณาใช้ Chrome, Edge, Firefox หรือ Safari รุ่นล่าสุด", "This browser is too old to import files. Use a current Chrome, Edge, Firefox or Safari.");
+  if (c === "nopages") return L("ไม่พบหน้าใดในไฟล์ Visio นี้", "No pages found in this Visio file.");
+  return L("อ่านไฟล์นี้ไม่ได้ ตรวจสอบว่าเป็นไฟล์ Visio (.vsdx) ที่ไม่เสียหาย", "Couldn't read this file. Check that it is an undamaged Visio (.vsdx) file.");
+}
+async function importVsdx(file) {
+  if (!canEdit || !file) return;
+  try {
+    if (file.size > VSDX_MAX_FILE) throw new Error("toolarge");
+    const buf = await file.arrayBuffer(), head = new Uint8Array(buf, 0, Math.min(8, buf.byteLength));
+    // legacy .vsd is an OLE compound file (D0 CF 11 E0)
+    if (head[0] === 0xd0 && head[1] === 0xcf && head[2] === 0x11 && head[3] === 0xe0) throw new Error("legacy");
+    if (!(head[0] === 0x50 && head[1] === 0x4b)) throw new Error(/\.vsd$/i.test(file.name) ? "legacy" : "notzip");
+    const read = await vsdxRead(buf);
+    vsdx = { file: file.name.replace(/\.(vsdx|vsdm)$/i, ""), read, page: 0, unknown: false, target: server && docId ? "new" : "replace" };
+    renderVsdx(); openModal("#vsdxModal");
+  } catch (err) {
+    vsdx = null;
+    $("#vsdxBody").innerHTML = `<h2 id="vsdxTitle">${L("นำเข้าไฟล์ Visio", "Import a Visio file")}</h2><p style="margin:0;line-height:1.55">${esc(vsdxError(err))}</p><div class="actions" style="margin:0"><div class="spacer"></div><button class="btn" data-close>${L("ปิด", "Close")}</button></div>`;
+    openModal("#vsdxModal");
+  }
+}
+function vsdxTitle() {
+  const p = vsdx.read.pages[vsdx.page];
+  return (vsdx.read.pages.length > 1 && p.name ? vsdx.file + " · " + p.name : vsdx.file).slice(0, 120);
+}
+function renderVsdx() {
+  const v = vsdx, built = vsdxBuild(v.read, v.page, vsdxTitle(), { unknown: v.unknown });
+  v.built = built;
+  const d = built.doc, pages = v.read.pages;
+  let h = `<h2 id="vsdxTitle">${L("นำเข้าไฟล์ Visio", "Import a Visio file")}</h2><p class="muted" style="margin:0">${esc(v.file)}.vsdx</p>`;
+  if (pages.length > 1) h += `<div class="f"><label for="vsdxPage">${L("หน้าที่จะนำเข้า", "Page to import")}</label><select id="vsdxPage">${pages.map((p, i) => `<option value="${i}"${i === v.page ? " selected" : ""}>${esc(p.name || L("หน้า ", "Page ") + (i + 1))}</option>`).join("")}</select></div>`;
+  h += `<div class="vsdx-sum"><div><b>${d.nodes.length}</b> ${L("อุปกรณ์", "devices")} · <b>${d.links.length}</b> ${L("สาย", "links")} · <b>${d.zones.length}</b> ${L("โซน", "zones")}</div>`;
+  const types = Object.entries(built.counts).sort((a, b) => b[1] - a[1]);
+  if (types.length) h += `<div class="vsdx-types">${types.map(([t, c]) => `<span>${iconTile(t)}${esc(TYPES[t].label)} × ${c}</span>`).join("")}</div>`;
+  if (built.skipped) h += `<div class="muted">${L(`ข้าม ${built.skipped} shape ที่ไม่ทราบว่าเป็นอุปกรณ์อะไรและไม่มีสายต่อ (เช่น ข้อความ หัวเรื่อง คำอธิบาย)`, `Skipped ${built.skipped} shapes that don't look like devices and have no links (text, titles, notes…)`)}</div>`;
+  if (built.dropped) h += `<div class="muted">${L(`สาย ${built.dropped} เส้นไม่ได้ต่อกับ shape ทั้งสองฝั่ง จึงไม่ได้นำเข้า`, `${built.dropped} lines weren't attached to a shape at both ends, so they were left out`)}</div>`;
+  if (!d.nodes.length && !d.zones.length) h += `<div>${L("ไม่พบอุปกรณ์ในหน้านี้", "No devices found on this page")}</div>`;
+  h += `</div>`;
+  h += `<label class="vsdx-opt"><input type="checkbox" id="vsdxUnknown"${v.unknown ? " checked" : ""}><span>${L("นำเข้า shape ที่ไม่ทราบชนิดเป็นเซิร์ฟเวอร์ด้วย (เปลี่ยนชนิดภายหลังได้ในแผงรายละเอียด)", "Also import shapes of unknown type as servers (you can change the type later in the details panel)")}</span></label>`;
+  const opt = (val, th, en, sub) => `<label class="vsdx-opt"><input type="radio" name="vsdxTarget" value="${val}"${v.target === val ? " checked" : ""}><span>${L(th, en)}${sub ? `<br><small class="muted">${sub}</small>` : ""}</span></label>`;
+  h += `<div style="display:grid;gap:6px">`;
+  if (server && docId) h += opt("new", "สร้างเป็นผังใหม่บนเซิร์ฟเวอร์", "Create a new diagram on the server", esc(vsdxTitle()));
+  else h += opt("replace", "แทนที่ผังปัจจุบัน", "Replace the current diagram", L("ย้อนกลับได้ด้วย Ctrl+Z", "You can undo with Ctrl+Z"));
+  h += opt("add", "เพิ่มลงในผังที่เปิดอยู่", "Add to the open diagram", L("วางไว้ทางขวาของสิ่งที่มีอยู่", "Placed to the right of what's already there"));
+  h += `</div><p class="muted" style="margin:0;font-size:12.5px;line-height:1.5">${L("ชนิดอุปกรณ์เดาจากชื่อ stencil ชื่อ shape และข้อความบน shape ข้อมูล Shape Data (เช่น IP Address, Manufacturer) จะถูกใส่ลงช่องที่ตรงกัน ที่เหลือเก็บเป็นฟิลด์เพิ่มเติม", "Device types are guessed from the stencil, shape name and shape text. Shape Data (IP Address, Manufacturer…) fills the matching fields; the rest is kept as custom fields.")}</p>`;
+  h += `<div class="actions" style="margin:0"><button class="btn primary" id="vsdxGo"${d.nodes.length || d.zones.length ? "" : " disabled"}>${L("นำเข้า", "Import")}</button><div class="spacer"></div><button class="btn" data-close>${L("ยกเลิก", "Cancel")}</button></div>`;
+  $("#vsdxBody").innerHTML = h;
+}
+function vsdxApply() {
+  const v = vsdx; if (!v || !v.built) return;
+  const d = normalize(v.built.doc);
+  if (v.target === "add") {
+    checkpoint();
+    const b = doc.nodes.length || doc.zones.length ? bbox() : null;
+    const ox = b ? Math.round((b.x + b.w + 120) / 10) * 10 : 0, oy = b ? Math.round(b.y / 10) * 10 : 0;
+    const names = new Set(doc.nodes.map((n) => n.name));
+    for (const n of d.nodes) { n.x += ox; n.y += oy; let nm = n.name, i = 2; while (names.has(nm)) nm = n.name + " (" + i++ + ")"; n.name = nm; names.add(nm); }
+    for (const z of d.zones) { z.x += ox; z.y += oy; }
+    // fresh ids so nothing clashes with what is already in the diagram
+    const ids = new Set([...doc.nodes, ...doc.zones, ...doc.links].map((x) => x.id));
+    const re = new Map();
+    for (const x of [...d.nodes, ...d.zones, ...d.links]) if (ids.has(x.id)) { const nid = uid(x.id[0]); re.set(x.id, nid); x.id = nid; }
+    for (const l of d.links) { l.from = re.get(l.from) || l.from; l.to = re.get(l.to) || l.to; }
+    doc.zones.unshift(...d.zones); doc.nodes.push(...d.nodes); doc.links.push(...d.links);
+    setSelection(d.nodes.map((n) => keyOf("node", n.id)));
+    closeModals(); render(); renderInspector(); persist(); fit();
+  } else if (v.target === "new" && server && docId) {
+    if (!okToLeave()) return;
+    createOnServer(d).then(() => fit());
+  } else {
+    if (!okToLeave()) return;
+    checkpoint(); doc = d; sel = null; multi = new Set();
+    closeModals(); afterDocSwap(); fit();
+  }
+  toast(L(`นำเข้าแล้ว: อุปกรณ์ ${d.nodes.length} · สาย ${d.links.length} · โซน ${d.zones.length}`, `Imported ${d.nodes.length} devices, ${d.links.length} links, ${d.zones.length} zones`));
+  vsdx = null;
+}
+$("#vsdxBtn").onclick = () => { $("#vsdxFile").value = ""; $("#vsdxFile").click(); };
+$("#vsdxFile").addEventListener("change", (e) => { const f = e.target.files && e.target.files[0]; if (f) importVsdx(f); });
+$("#vsdxBody").addEventListener("change", (e) => {
+  if (!vsdx) return;
+  if (e.target.id === "vsdxPage") { vsdx.page = +e.target.value; renderVsdx(); }
+  else if (e.target.id === "vsdxUnknown") { vsdx.unknown = e.target.checked; renderVsdx(); }
+  else if (e.target.name === "vsdxTarget") vsdx.target = e.target.value;
+});
+$("#vsdxBody").addEventListener("click", (e) => { if (e.target.closest("#vsdxGo")) vsdxApply(); });
+// a Visio file dropped on the canvas opens the same import dialog
+$("#stage").addEventListener("dragover", (e) => { if (canEdit && [...e.dataTransfer.types].includes("Files")) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; } });
+$("#stage").addEventListener("drop", (e) => {
+  const f = e.dataTransfer.files && e.dataTransfer.files[0];
+  if (!f || !canEdit) return;
+  e.preventDefault();
+  if (/\.(vsdx|vsdm|vsd)$/i.test(f.name)) importVsdx(f);
+  else toast(L("ลากมาได้เฉพาะไฟล์ Visio (.vsdx)", "Only Visio files (.vsdx) can be dropped here"));
+});
+
 /* ---------- Server diagrams ---------- */
 async function createOnServer(d, keepDoc) {
   if (!canEdit) return;
