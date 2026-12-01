@@ -3119,6 +3119,13 @@ function vsdxPageItems(page, masters) {
     }
   }
   for (const z of zones) ownerOf.set(z.id, z);
+  // a box with no text of its own is often named by a separate text shape inside it or just above it
+  for (const z of zones) {
+    if (z.text.length) continue;
+    const top = z.y + z.h / 2;
+    const c = others.filter((o) => o.text.length && !o.kids.length && o.w * o.h < (z.w * z.h) / 4 && Math.abs(o.x - z.x) < z.w / 2 && o.y > z.y - z.h / 2 && o.y < top + 0.4).sort((p, q) => q.y - p.y)[0];
+    if (c) { z.label = c.text.join(" "); others.splice(others.indexOf(c), 1); }
+  }
   // links: glue from the page's Connects, else the shape under each loose end
   const glue = new Map();
   for (const c of vKids(vKid(root, "Connects"), "Connect")) {
@@ -3221,7 +3228,7 @@ function vsdxBuild(read, pageIdx, title, opts) {
   }
   for (const z of r.zones) {
     const id = uid("z");
-    zones.push({ id, name: (z.text.join(" ") || vsdxCleanName(z.names[z.names.length - 1]) || L("โซน", "Zone")).slice(0, 120), notes: "", color: "blue", x: X(z.x - z.w / 2), y: Y(z.y + z.h / 2), w: Math.max(60, Math.round(z.w * k / 10) * 10), h: Math.max(40, Math.round(z.h * k / 10) * 10) });
+    zones.push({ id, name: (z.text.join(" ") || z.label || z.names.find((n) => !/^(rectangle|square|container|sheet|group|สี่เหลี่ยม)/i.test(n)) || L("โซน", "Zone")).slice(0, 120), notes: "", color: "blue", x: X(z.x - z.w / 2), y: Y(z.y + z.h / 2), w: Math.max(60, Math.round(z.w * k / 10) * 10), h: Math.max(40, Math.round(z.h * k / 10) * 10) });
     idOf.set(z, id);
   }
   let dropped = r.loose;
