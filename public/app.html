@@ -3020,7 +3020,9 @@ const VSDX_LINK_RULES = [["fiber", /fib(er|re)|optic|\bsfp\b|\bom\d\b|\bos\d\b|\
 const vsdxCleanName = (s) => String(s || "").replace(/\.\d+$/, "").trim();
 const CIDR_MASK = (bits) => { const b = Math.max(0, Math.min(32, bits)); const n = b ? (~0 << (32 - b)) >>> 0 : 0; return [24, 16, 8, 0].map((s) => (n >>> s) & 255).join("."); };
 
-// Turn one page into { nodes, links, zones, unknown } in Visio inches (y up), before scaling.
+// Turn one page into devices, zones and links in Visio inches (y up), before scaling.
+const VSDX_DECOR_RE = /\b(door|window|opening|wall|furniture|desk|chair|table|plant|stair)|ประตู|หน้าต่าง|ผนัง|โต๊ะ|เก้าอี้/i;
+const VSDX_PORT_RE = /^(p\.?|port|gi|fa|te|eth|ge|xe|ether)\s*[\d/.]+[a-z]?$/i;
 function vsdxPageItems(page, masters) {
   const x = page.xml, root = x.documentElement;
   // a shape's master copy: top-level instance -> master's first shape; sub-shape -> master shape by MasterShape id
@@ -3039,6 +3041,8 @@ function vsdxPageItems(page, masters) {
     const t = vKid(s, "Text") || (ms && vKid(ms, "Text"));
     return t ? t.textContent.replace(/[\u2028\u2029\r]/g, "\n").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffc]/g, "").split("\n").map((l) => l.trim()).filter(Boolean) : [];
   };
+  // Shape Data / User rows, master first, then the instance's overrides. A string field nobody filled in
+  // is stored as V="0" with no formula, so that reads as empty.
   const section = (s, ms, n) => {
     const rows = new Map();
     for (const src of [ms, s]) {
@@ -3047,12 +3051,39 @@ function vsdxPageItems(page, masters) {
         if (sec.getAttribute("N") !== n) continue;
         for (const r of vKids(sec, "Row")) {
           const key = r.getAttribute("N") || r.getAttribute("IX"), prev = rows.get(key) || {};
-          const val = cellOf(r, "Value"), lab = cellOf(r, "Label");
-          rows.set(key, { name: key, label: lab ? lab.getAttribute("V") : prev.label, value: val ? val.getAttribute("V") : prev.value, del: r.getAttribute("Del") === "1" });
+          const val = cellOf(r, "Value"), lab = cellOf(r, "Label"), inv = cellOf(r, "Invisible");
+          let value = prev.value;
+          if (val) value = val.getAttribute("F") === "No Formula" && val.getAttribute("U") !== "STR" ? "" : val.getAttribute("V");
+          rows.set(key, { name: key, label: lab ? lab.getAttribute("V") : prev.label, value, hidden: inv ? inv.getAttribute("V") === "1" : prev.hidden, del: r.getAttribute("Del") === "1" });
         }
       }
     }
     return [...rows.values()].filter((r) => !r.del);
+  };
+  // geometry paths in the shape's own coordinates; each MoveTo starts a new path
+  const geometry = (s, ms) => {
+    const secs = vKids(s, "Section").filter((g) => g.getAttribute("N") === "Geometry");
+    const use = secs.length ? secs : ms ? vKids(ms, "Section").filter((g) => g.getAttribute("N") === "Geometry") : [];
+    const paths = [];
+    let noFill = use.length > 0;
+    for (const g of use) {
+      if (cellOf(g, "NoShow")?.getAttribute("V") === "1") continue;
+      if (cellOf(g, "NoFill")?.getAttribute("V") !== "1") noFill = false;
+      // a row that leaves out X or Y keeps the previous point's value (connectors store only what changes);
+      // a section with no MoveTo of its own starts at the shape's origin, where a connector begins
+      let cur = null, prev = { x: 0, y: 0 };
+      for (const r of vKids(g, "Row")) {
+        const t = r.getAttribute("T") || "";
+        if (!/^(MoveTo|LineTo|ArcTo|EllipticalArcTo|RelMoveTo|RelLineTo|PolylineTo|NURBSTo|SplineStart|SplineKnot)$/.test(t)) continue;
+        let px = parseFloat(cellOf(r, "X")?.getAttribute("V")), py = parseFloat(cellOf(r, "Y")?.getAttribute("V"));
+        if (!isFinite(px)) px = prev.x; if (!isFinite(py)) py = prev.y;
+        if (t === "MoveTo" || t === "RelMoveTo") { cur = []; paths.push(cur); }
+        else if (!cur) { cur = [{ ...prev }]; paths.push(cur); }
+        prev = { x: px, y: py };
+        cur.push(prev);
+      }
+    }
+    return { paths: paths.filter((p) => p.length >= 2), noFill };
   };
   // gather every shape with page coordinates; groups are kept as one device when they look like one
   const items = [], byId = new Map();
@@ -3065,25 +3096,31 @@ function vsdxPageItems(page, masters) {
       const locX = num(s, ms, "LocPinX", w / 2), locY = num(s, ms, "LocPinY", h / 2);
       // a sub-shape's pin is relative to its group's bottom-left corner
       const cx = parent ? parent.left + pinX : pinX, cy = parent ? parent.bottom + pinY : pinY;
+      const left = cx - locX, bottom = cy - locY;
       const names = [...(rec && s.getAttribute("Master") ? rec.names : []), vsdxCleanName(s.getAttribute("NameU")), vsdxCleanName(s.getAttribute("Name"))].filter(Boolean);
+      const props = section(s, ms, "Property");
+      // the network stencils say what they are in hidden Shape Data (ShapeType / SubShapeType)
+      const kinds = props.filter((p) => /^(sub)?shapetype$/i.test(p.name) && p.value).map((p) => p.value).reverse();
       const it = {
-        id: s.getAttribute("ID"), parent, el: s, ms, names, text: textOf(s, ms), oneD: isOneD(s, ms),
-        x: cx - locX + w / 2, y: cy - locY + h / 2, w: Math.abs(w), h: Math.abs(h),
-        left: cx - locX, bottom: cy - locY, kids: [],
-        props: section(s, ms, "Property"), user: section(s, ms, "User"),
-        hidden: cell(s, ms, "Visible") === "0" || (cell(s, ms, "NoShow") === "1"),
+        id: s.getAttribute("ID"), parent, names, text: textOf(s, ms), oneD: isOneD(s, ms),
+        x: left + w / 2, y: bottom + h / 2, w: Math.abs(w), h: Math.abs(h), left, bottom, kids: [],
+        props, user: section(s, ms, "User"), master: !!(rec && (s.getAttribute("Master") || inheritedMaster)),
+        hidden: cell(s, ms, "Visible") === "0",
       };
+      const geo = geometry(s, ms), toPage = (p) => ({ x: left + p.x, y: bottom + p.y });
       if (it.oneD) {
         const bx = parseFloat(cell(s, ms, "BeginX")), by = parseFloat(cell(s, ms, "BeginY")), ex = parseFloat(cell(s, ms, "EndX")), ey = parseFloat(cell(s, ms, "EndY"));
         const ox = parent ? parent.left : 0, oy = parent ? parent.bottom : 0;
-        it.begin = isFinite(bx) && isFinite(by) ? { x: bx + ox, y: by + oy } : null;
-        it.end = isFinite(ex) && isFinite(ey) ? { x: ex + ox, y: ey + oy } : null;
-        // number of drawn segments decides straight vs right-angle
-        let segs = 0;
-        for (const src of [s, ms]) { if (!src || segs) continue; for (const g of vKids(src, "Section")) if (g.getAttribute("N") === "Geometry") segs += vKids(g, "Row").filter((r) => /LineTo|ArcTo/.test(r.getAttribute("T") || "")).length; }
-        it.segs = segs;
+        const b = isFinite(bx) && isFinite(by) ? { x: bx + ox, y: by + oy } : null, e = isFinite(ex) && isFinite(ey) ? { x: ex + ox, y: ey + oy } : null;
+        const mid = geo.paths.length ? geo.paths[0].map(toPage) : [];
+        it.paths = b && e ? [[b, ...mid.slice(1, -1), e]] : mid.length ? [mid] : [];
+        it.segs = geo.paths.reduce((a, p) => a + p.length - 1, 0);
+      } else if (geo.noFill && !it.text.length && !it.master && !s.getAttribute("Type")?.match(/Group/i) && geo.paths.length && !+cell(s, ms, "Angle")) {
+        // an unfilled shape drawn with the line tool: one or more polylines, each a possible cable
+        it.poly = true;
+        it.paths = geo.paths.map((p) => p.map(toPage));
       }
-      it.type = it.oneD ? null : vsdxGuessType([...names, ...it.text]);
+      it.type = it.oneD || it.poly ? null : vsdxGuessType([...names, ...kinds, ...it.text]);
       byId.set(it.id, it);
       if (parent) parent.kids.push(it);
       items.push(it);
@@ -3099,7 +3136,9 @@ function vsdxPageItems(page, masters) {
   const ownerOf = new Map(); // shape id -> device/zone item that represents it
   function classify(it) {
     if (it.hidden) return;
-    if (it.oneD) { lines.push(it); return; }
+    if (it.oneD || it.poly) { lines.push(it); return; }
+    // floor-plan pieces (doors, walls, furniture) are scenery
+    if (!it.type && it.names.some((n) => VSDX_DECOR_RE.test(n))) return;
     const kidsTyped = it.kids.some(function typed(k) { return (!k.oneD && k.type) || k.kids.some(typed); });
     if (isContainer(it) && it.w > 0.5 && it.h > 0.5) { zones.push(it); return; }
     if (it.type && !(it.kids.length && !it.names.length && kidsTyped)) { devs.push(it); mark(it, it); return; }
@@ -3109,7 +3148,7 @@ function vsdxPageItems(page, masters) {
   function mark(it, owner) { ownerOf.set(it.id, owner); for (const k of it.kids) mark(k, owner); }
   for (const it of items.filter((i) => !i.parent)) classify(it);
   // untyped boxes that hold devices, or are named like an area, become zones
-  const inside = (z, p) => p.x > z.x - z.w / 2 && p.x < z.x + z.w / 2 && p.y > z.y - z.h / 2 && p.y < z.y + z.h / 2;
+  const inside = (z, p, pad = 0) => p.x > z.x - z.w / 2 - pad && p.x < z.x + z.w / 2 + pad && p.y > z.y - z.h / 2 - pad && p.y < z.y + z.h / 2 + pad;
   const areas = devs.map((d) => d.w * d.h).sort((a, b) => a - b), medArea = areas.length ? areas[areas.length >> 1] : 0.5;
   for (const o of others.slice()) {
     const holds = devs.filter((d) => d !== o && inside(o, d)).length;
@@ -3119,14 +3158,21 @@ function vsdxPageItems(page, masters) {
     }
   }
   for (const z of zones) ownerOf.set(z.id, z);
+  // port labels ("p.12", "Gi1/0/3") placed beside cables are read onto the nearest cable later;
+  // a small box a cable is glued to or ends on (a wall outlet "P1") is an end, not a label
+  const glueTo = new Set([...vKids(vKid(root, "Connects"), "Connect")].map((c) => ownerOf.get(c.getAttribute("ToSheet"))).filter(Boolean));
+  const lineEnds = lines.flatMap((l) => (l.paths || []).flatMap((p) => [p[0], p[p.length - 1]]));
+  const touched = (o) => lineEnds.some((p) => Math.abs(p.x - o.x) <= o.w / 2 + 0.08 && Math.abs(p.y - o.y) <= o.h / 2 + 0.08);
+  const portTexts = others.filter((o) => !o.kids.length && o.text.length === 1 && VSDX_PORT_RE.test(o.text[0]) && !glueTo.has(o) && (/^p\./i.test(o.text[0]) || !touched(o)));
+  for (const p of portTexts) others.splice(others.indexOf(p), 1);
   // a box with no text of its own is often named by a separate text shape inside it or just above it
   for (const z of zones) {
     if (z.text.length) continue;
     const top = z.y + z.h / 2;
-    const c = others.filter((o) => o.text.length && !o.kids.length && o.w * o.h < (z.w * z.h) / 4 && Math.abs(o.x - z.x) < z.w / 2 && o.y > z.y - z.h / 2 && o.y < top + 0.4).sort((p, q) => q.y - p.y)[0];
+    const c = others.filter((o) => o.text.length && !o.kids.length && o.text.join("").length > 3 && o.w * o.h < (z.w * z.h) / 4 && Math.abs(o.x - z.x) <= z.w / 2 + 0.3 && o.y > z.y - z.h / 2 && o.y < top + 0.4).sort((p, q) => q.y - p.y)[0];
     if (c) { z.label = c.text.join(" "); others.splice(others.indexOf(c), 1); }
   }
-  // links: glue from the page's Connects, else the shape under each loose end
+  // links: glue from the page's Connects, else the device under each loose end
   const glue = new Map();
   for (const c of vKids(vKid(root, "Connects"), "Connect")) {
     const from = c.getAttribute("FromSheet"), to = c.getAttribute("ToSheet"), fc = c.getAttribute("FromCell") || "";
@@ -3134,34 +3180,73 @@ function vsdxPageItems(page, masters) {
     const g = glue.get(from);
     if (/^Begin/i.test(fc)) g.a = to; else if (/^End/i.test(fc)) g.b = to; else if (!g.a) g.a = to; else if (!g.b) g.b = to;
   }
-  const targets = [...devs, ...others, ...zones];
-  const near = (p) => {
+  // only glue can attach a cable to a zone; a loose end inside or beside a room is not a connection
+  const targets = [...devs, ...others];
+  const near = (p, reach) => {
     if (!p) return null;
     let best = null, bd = Infinity;
     for (const t of targets) {
       const dx = Math.max(Math.abs(p.x - t.x) - t.w / 2, 0), dy = Math.max(Math.abs(p.y - t.y) - t.h / 2, 0), d = Math.hypot(dx, dy);
-      // a zone only catches an end that sits on its border, not one that is merely inside it
-      if (zones.includes(t) && inside(t, p) && Math.min(Math.abs(p.x - (t.x - t.w / 2)), Math.abs(p.x - (t.x + t.w / 2)), Math.abs(p.y - (t.y - t.h / 2)), Math.abs(p.y - (t.y + t.h / 2))) > 0.15) continue;
-      const score = d + (zones.includes(t) ? 0.05 : 0);
-      if (score < bd) { bd = score; best = t; }
+      if (d < bd) { bd = d; best = t; }
     }
-    return bd <= 0.3 ? best : null;
+    return bd <= reach ? best : null;
   };
   const links = [];
   let loose = 0;
+  const kindOf = (ln) => { const words = [...ln.names, ...ln.text].join(" "); return (VSDX_LINK_RULES.find(([, re]) => re.test(words)) || ["eth"])[0]; };
   for (const ln of lines) {
-    const g = glue.get(ln.id) || {};
-    const a = (g.a && ownerOf.get(g.a)) || near(ln.begin), b = (g.b && ownerOf.get(g.b)) || near(ln.end);
+    if (ln.poly) {
+      // a drawn polyline may fan out (device - switch - device): every vertex on a device is a stop
+      for (const path of ln.paths) {
+        let prev = null, prevPt = 0, made = 0;
+        path.forEach((pt, i) => {
+          const d = near(pt, 0.3);
+          if (!d) return;
+          if (prev && d !== prev) { links.push({ a: prev, b: d, kind: "eth", label: "", route: "straight", pts: path.slice(prevPt, i + 1) }); made++; }
+          prev = d; prevPt = i;
+        });
+        if (!made) loose++;
+      }
+      continue;
+    }
+    const g = glue.get(ln.id) || {}, path = ln.paths[0] || [];
+    // glued to a room's outline but drawn up to a device: the device is the real end
+    const end = (gid, p) => { const o = gid && ownerOf.get(gid); return o && !zones.includes(o) ? o : near(p, 0.3) || o || null; };
+    const a = end(g.a, path[0]), b = end(g.b, path[path.length - 1]);
     if (!a || !b || a === b) { loose++; continue; }
-    const words = [...ln.names, ...ln.text].join(" ");
-    const kind = (VSDX_LINK_RULES.find(([, re]) => re.test(words)) || ["eth"])[0];
+    // walls drawn between two rooms are not cables
+    if (zones.includes(a) && zones.includes(b) && !ln.text.length && !ln.names.length) { loose++; continue; }
     const dyn = ln.names.some((n) => /dynamic connector|ตัวเชื่อมต่อแบบไดนามิก/i.test(n));
-    links.push({ a, b, kind, label: ln.text.join(" ").slice(0, 120), route: ln.segs >= 2 || (dyn && !ln.segs) ? "elbow" : "straight" });
+    links.push({ a, b, kind: kindOf(ln), label: ln.text.join(" ").slice(0, 120), route: ln.segs >= 2 || (dyn && !ln.segs) ? "elbow" : "straight", pts: path });
+  }
+  // put each port label on the closest cable, on the side of the switch / router it most likely names
+  const segDist = (p, a, b) => { const vx = b.x - a.x, vy = b.y - a.y, l2 = vx * vx + vy * vy, t = l2 ? Math.max(0, Math.min(1, ((p.x - a.x) * vx + (p.y - a.y) * vy) / l2)) : 0; return Math.hypot(p.x - a.x - t * vx, p.y - a.y - t * vy); };
+  const INFRA = new Set(["switch", "coreswitch", "router", "firewall", "mediaconverter", "loadbalancer", "wlc"]);
+  const unusedPorts = [];
+  for (const pt of portTexts) {
+    // labels sit beside a cable near one of its ends: score by distance to the cable plus a share of the distance to its nearer end
+    const cands = [];
+    for (const l of links) {
+      const P = l.pts || [];
+      let d = Infinity;
+      for (let i = 1; i < P.length; i++) d = Math.min(d, segDist(pt, P[i - 1], P[i]));
+      if (d > 0.5) continue;
+      const ends = [P[0], P[P.length - 1]], e0 = Math.hypot(pt.x - ends[0].x, pt.y - ends[0].y), e1 = Math.hypot(pt.x - ends[1].x, pt.y - ends[1].y);
+      cands.push({ l, score: d + 0.3 * Math.min(e0, e1), nearA: e0 <= e1 });
+    }
+    cands.sort((p, q) => p.score - q.score);
+    let placed = false;
+    for (const { l, nearA } of cands) {
+      const aInfra = INFRA.has(l.a.type), bInfra = INFRA.has(l.b.type);
+      const key = (aInfra !== bInfra ? aInfra : nearA) ? "fromPort" : "toPort";
+      if (!l[key]) { l[key] = pt.text[0]; placed = true; break; }
+    }
+    if (!placed) unusedPorts.push(pt);
   }
   // unknown shapes that a link touches are clearly part of the network; the rest are notes and decoration
   const linked = new Set(links.flatMap((l) => [l.a, l.b]));
   const unknownLinked = others.filter((o) => linked.has(o));
-  const unknownLoose = others.filter((o) => !linked.has(o) && o.text.length);
+  const unknownLoose = [...others.filter((o) => !linked.has(o) && o.text.length), ...unusedPorts];
   return { devs, zones, links, unknownLinked, unknownLoose, loose };
 }
 
@@ -3176,7 +3261,7 @@ function vsdxNodeFields(it, type) {
   const allowed = new Set(TYPES[type].extra);
   for (const p of it.props) {
     const v = String(p.value ?? "").trim();
-    if (!v || v === "0" && /number|count/i.test(p.name)) continue;
+    if (!v || p.hidden) continue;
     const f = MAP[key(p.name)] || MAP[key(p.label)], e = EXTRA[key(p.name)] || EXTRA[key(p.label)];
     if (f && !n[f]) n[f] = v.slice(0, 200);
     else if (e && allowed.has(e) && !n.extra[e]) n.extra[e] = v.slice(0, 200);
@@ -3235,8 +3320,20 @@ function vsdxBuild(read, pageIdx, title, opts) {
   for (const l of r.links) {
     const from = idOf.get(l.a), to = idOf.get(l.b);
     if (!from || !to) { dropped++; continue; }
-    links.push({ id: uid("l"), from, to, kind: l.kind, route: l.route, label: l.label, fromPort: "", toPort: "", notes: "" });
+    links.push({ id: uid("l"), from, to, kind: l.kind, route: l.route, label: l.label, fromPort: l.fromPort || "", toPort: l.toPort || "", notes: "" });
   }
+  // shapes that sat almost on top of each other in Visio (small outlet boxes, stacked labels) are pushed apart
+  for (let pass = 0; pass < 8; pass++) {
+    let moved = false;
+    for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
+      const a = nodes[i], b = nodes[j], dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy);
+      if (d >= 90) continue;
+      const ux = d ? dx / d : 1, uy = d ? dy / d : 0, push = (90 - d) / 2;
+      a.x -= ux * push; a.y -= uy * push; b.x += ux * push; b.y += uy * push; moved = true;
+    }
+    if (!moved) break;
+  }
+  for (const n of nodes) { n.x = Math.round(n.x / 10) * 10; n.y = Math.round(n.y / 10) * 10; }
   // the biggest zones go first so smaller ones are drawn on top
   zones.sort((a, b) => b.w * b.h - a.w * a.h);
   // move everything so the top-left item sits near the origin
