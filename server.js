@@ -142,7 +142,7 @@ async function api(req, res, parts) {
       }
       return send(res, 404, { error: "not found" });
     }
-    me = auth.currentUser(req);
+    me = auth.currentUser(req, res);
     if (!me) return send(res, 401, auth.hasUsers() ? { error: "login_required" } : { error: "login_required", hasUsers: false });
     if (parts[1] === "me") {
       if (parts.length === 2 && req.method === "GET") return send(res, 200, auth.publicUser(me));

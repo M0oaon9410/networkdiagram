@@ -340,3 +340,16 @@ test("an admin creates a user", async (t) => {
   const log = (await admin.get("/api/audit?group=admin")).body;
   assert.ok(log.some((e) => e.action === "admin.create_user" && e.target.email === "new@example.com" && e.role === "viewer"));
 });
+
+test("idle session ends after SESSION_IDLE_MS", async (t) => {
+  const srv = await startServer({ env: { SESSION_IDLE_MS: "200" } });
+  t.after(srv.stop);
+  const admin = await signUpAdmin(srv.base);
+  assert.match(admin.cookie, /np_sid=/);
+  // login cookie follows the idle window (seconds), not the 30-day absolute cap
+  const login = await client(srv.base).post("/api/auth/login", { email: "admin@example.com", password: PASSWORD });
+  assert.match(login.headers.get("set-cookie") || "", /Max-Age=1\b/);
+  assert.equal((await admin.get("/api/me")).status, 200);
+  await new Promise((r) => setTimeout(r, 350));
+  assert.equal((await admin.get("/api/me")).status, 401);
+});
