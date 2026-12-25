@@ -1621,7 +1621,7 @@ function placeTexts(texts, exp) {
 }
 function diagramMarkup(opts = {}) {
   const exp = !!opts.export;
-  const hits = exp ? null : searchHits || siteHits();
+  const hits = exp ? null : viewHits();
   // Picking devices or zones lights up their links and whatever sits at the other end; the rest fades back.
   // A search already fades things its own way, and a pick with no links leaves the diagram as is.
   const picked = new Set([...selectedKeys()].map((k) => k.slice(2)));
@@ -2020,6 +2020,92 @@ function siteHits() {
   if (!s) return null;
   return new Set(doc.nodes.filter((n) => (s === NO_SITE ? !siteOf(n) : siteOf(n) === s)).map((n) => n.id));
 }
+// Filter by OS: same view-only idea as the site filter. A value is either one OS name,
+// NO_OS for devices with no OS filled in, or GROUP_PREFIX + family (Linux, Windows Server, …).
+const NO_OS = "__none";
+const OS_GROUP_PREFIX = "__group:";
+let osFilter = "", osFilterDoc = null;
+const osOf = (n) => (n.os || "").trim();
+function osFamily(val) {
+  const v = (val || "").trim();
+  if (!v) return "";
+  for (const [g, list] of OS_GROUPS) if (list.includes(v)) return g;
+  const s = v.toLowerCase();
+  if (/\bwindows server\b/.test(s)) return "Windows Server";
+  if (/\bwindows\b/.test(s)) return "Windows";
+  if (/\b(ubuntu|debian|rocky|centos|rhel|red hat|almalinux|alma linux|oracle linux|suse|fedora|alpine|kali|linux)\b/.test(s)) return "Linux";
+  if (/\b(esxi|proxmox|hyper-v|xenserver)\b/.test(s)) return "Virtualization";
+  if (/\b(truenas|synology|qnap)\b/.test(s)) return "Storage / NAS";
+  if (/\b(ios xe|nx-os|fortios|pan-os|junos|routeros|pfsense|opnsense|arubaos|aos-cx|ruckus|unifi)\b/.test(s)) return "Network / Firewall";
+  return "Other";
+}
+function activeOs() { return osFilter && osFilterDoc === docId ? osFilter : ""; }
+function osHits() {
+  const s = activeOs();
+  if (!s) return null;
+  return new Set(doc.nodes.filter((n) => {
+    const o = osOf(n);
+    if (s === NO_OS) return !o;
+    if (s.startsWith(OS_GROUP_PREFIX)) return osFamily(o) === s.slice(OS_GROUP_PREFIX.length);
+    return o === s;
+  }).map((n) => n.id));
+}
+function viewHits() {
+  if (searchHits) return searchHits;
+  const a = siteHits(), b = osHits();
+  if (!a) return b;
+  if (!b) return a;
+  return new Set([...a].filter((id) => b.has(id)));
+}
+const OS_GROUP_LABEL = {
+  "Windows Server": ["Windows Server", "Windows Server"],
+  Windows: ["Windows", "Windows"],
+  Linux: ["Linux", "Linux"],
+  Virtualization: ["เวอร์ชวลไลเซชัน", "Virtualization"],
+  "Storage / NAS": ["สตอเรจ / NAS", "Storage / NAS"],
+  "Network / Firewall": ["เครือข่าย / ไฟร์วอลล์", "Network / Firewall"],
+  Other: ["อื่น ๆ", "Other"],
+};
+function osFilterHtml() {
+  const exact = new Map(), groups = new Map();
+  let none = 0;
+  for (const n of doc.nodes) {
+    const o = osOf(n);
+    if (!o) { none++; continue; }
+    exact.set(o, (exact.get(o) || 0) + 1);
+    const g = osFamily(o);
+    groups.set(g, (groups.get(g) || 0) + 1);
+  }
+  const cur = activeOs();
+  let h = `<div class="f full"><label for="f_osfilter">${L("กรองตามระบบปฏิบัติการ (OS)", "Filter by operating system")}</label><select id="f_osfilter" data-osfilter>`;
+  h += `<option value="">${L("— ทั้งหมด —", "— all —")} (${doc.nodes.length})</option>`;
+  if (groups.size) {
+    h += `<optgroup label="${L("กลุ่ม OS", "OS family")}">`;
+    for (const g of [...groups.keys()].sort((a, b) => L(...(OS_GROUP_LABEL[a] || [a, a])).localeCompare(L(...(OS_GROUP_LABEL[b] || [b, b])), "th"))) {
+      const v = OS_GROUP_PREFIX + g;
+      h += `<option value="${esc(v)}"${v === cur ? " selected" : ""}>${esc(L(...(OS_GROUP_LABEL[g] || [g, g])))} (${groups.get(g)})</option>`;
+    }
+    h += `</optgroup>`;
+  }
+  if (exact.size) {
+    h += `<optgroup label="${L("ระบบปฏิบัติการ", "Operating system")}">`;
+    for (const [o, c] of [...exact].sort((a, b) => a[0].localeCompare(b[0], "th"))) h += `<option value="${esc(o)}"${o === cur ? " selected" : ""}>${esc(o)} (${c})</option>`;
+    h += `</optgroup>`;
+  }
+  if (none) h += `<option value="${NO_OS}"${cur === NO_OS ? " selected" : ""}>${L("ยังไม่ระบุ OS", "No OS filled in")} (${none})</option>`;
+  h += `</select></div>`;
+  if (!cur) return h;
+  const hits = osHits();
+  const site = siteHits();
+  const list = doc.nodes.filter((n) => hits.has(n.id) && (!site || site.has(n.id))).sort((a, b) => (a.name || "").localeCompare(b.name || "", "th"));
+  h += `<div class="f full"><div class="list">`;
+  if (!list.length) h += `<p class="muted" style="margin:0;font-size:12.5px">${L("ไม่มีอุปกรณ์ที่ตรงกับตัวกรอง OS นี้", "No devices match this OS filter")}</p>`;
+  for (const n of list) {
+    const sub = [TYPES[n.type].label, n.os, n.ip].filter(Boolean).join(" · ");
+    h += `<button class="btn" data-goto-node="${n.id}" style="justify-content:flex-start;width:100%;white-space:normal;text-align:left;gap:10px"><span class="dot" style="background:${nodeColor(n)};width:10px;height:10px;border-radius:3px;flex:none"></span><span style="min-width:0"><b>${esc(n.name || TYPES[n.type].label)}</b><br><small class="muted">${esc(sub)}</small></span></button>`;
+  }
+  return h + `</div></div>`;
+}
 function siteFilterHtml() {
   const counts = new Map();
   let none = 0;
@@ -2031,7 +2117,7 @@ function siteFilterHtml() {
   if (none) h += `<option value="${NO_SITE}"${cur === NO_SITE ? " selected" : ""}>${L("ยังไม่ระบุสถานที่", "No site filled in")} (${none})</option>`;
   h += `</select></div>`;
   if (!cur) return h;
-  const hits = siteHits(), list = doc.nodes.filter((n) => hits.has(n.id)).sort((a, b) => (a.name || "").localeCompare(b.name || "", "th"));
+  const hits = siteHits(), os = osHits(), list = doc.nodes.filter((n) => hits.has(n.id) && (!os || os.has(n.id))).sort((a, b) => (a.name || "").localeCompare(b.name || "", "th"));
   h += `<div class="f full"><div class="list">`;
   if (!list.length) h += `<p class="muted" style="margin:0;font-size:12.5px">${L("ไม่มีอุปกรณ์ที่สถานที่นี้", "No devices at this site")}</p>`;
   for (const n of list) {
@@ -2152,7 +2238,7 @@ function renderInspector() {
     const counts = {};
     for (const n of doc.nodes) counts[n.type] = (counts[n.type] || 0) + 1;
     h += `<div class="insp-head"><div><h2>${esc(doc.title)}</h2><small>${L("อุปกรณ์", "Devices")} ${doc.nodes.length} · ${L("สาย", "Links")} ${doc.links.length} · ${L("โซน", "Zones")} ${doc.zones.length}</small></div></div>`;
-    if (doc.nodes.length) h += `<div class="fields">${siteFilterHtml()}</div>`;
+    if (doc.nodes.length) h += `<div class="fields">${siteFilterHtml()}${osFilterHtml()}</div>`;
     if (doc.nodes.length) {
       h += `<div class="sec">${L("อุปกรณ์ในผัง", "Devices in this diagram")}</div><div class="stats">`;
       for (const [k, t] of Object.entries(TYPES)) if (counts[k]) h += `<div class="t"><span class="dot" style="background:${CATS[t.cat].color}"></span>${esc(t.label)}</div><div class="n">${counts[k]}</div>`;
@@ -2207,19 +2293,18 @@ const setInspectorOpen = (open) => setPanel("insp", open ? "open" : "closed");
 function lockInspector() {
   if (canEdit) return;
   for (const el of inspector.querySelectorAll("input,select,textarea")) {
-    if (el.dataset.sitefilter != null) continue;
+    if (el.dataset.sitefilter != null || el.dataset.osfilter != null) continue;
     if (el.tagName === "SELECT" || el.type === "color" || el.type === "checkbox") el.disabled = true; else el.readOnly = true;
   }
   for (const b of inspector.querySelectorAll("button")) if (!b.dataset.pick && !b.dataset.gotoLink && !b.dataset.gotoNode && !b.dataset.panel) b.hidden = true;
 }
 
 inspector.addEventListener("change", (e) => {
-  if (e.target.dataset.sitefilter == null) return;
-  siteFilter = e.target.value; siteFilterDoc = docId;
-  render(); renderInspector();
+  if (e.target.dataset.sitefilter != null) { siteFilter = e.target.value; siteFilterDoc = docId; render(); renderInspector(); return; }
+  if (e.target.dataset.osfilter != null) { osFilter = e.target.value; osFilterDoc = docId; render(); renderInspector(); }
 });
 let editSnapshot = null;
-inspector.addEventListener("focusin", (e) => { if (e.target.matches("input,select,textarea") && e.target.dataset.sitefilter == null) editSnapshot = JSON.stringify(doc); });
+inspector.addEventListener("focusin", (e) => { if (e.target.matches("input,select,textarea") && e.target.dataset.sitefilter == null && e.target.dataset.osfilter == null) editSnapshot = JSON.stringify(doc); });
 inspector.addEventListener("focusout", () => {
   if (editSnapshot && editSnapshot !== JSON.stringify(doc)) { undoStack.push(editSnapshot); redoStack = []; updateUndoButtons(); }
   editSnapshot = null;
