@@ -2050,13 +2050,45 @@ function osHits() {
     return o === s;
   }).map((n) => n.id));
 }
-function viewHits() {
-  if (searchHits) return searchHits;
-  const a = siteHits(), b = osHits();
-  if (!a) return b;
-  if (!b) return a;
-  return new Set([...a].filter((id) => b.has(id)));
+// Filter by antivirus / EDR: one product, NO_AV for devices with nothing filled in, or AV_GROUP_PREFIX + group.
+const NO_AV = "__none";
+const AV_GROUP_PREFIX = "__group:";
+let avFilter = "", avFilterDoc = null;
+const avOf = (n) => (n.antivirus || "").trim();
+function avFamily(val) {
+  const v = (val || "").trim();
+  if (!v) return "";
+  for (const [g, list] of AV_GROUPS) if (list.includes(v)) return g;
+  // typed by hand: "no EDR" has to be recognised before "EDR"
+  const s = v.toLowerCase();
+  if (/^(-+|no|none|n\/a)$|\b(not installed|not supported|no (antivirus|av|edr|xdr))\b|ไม่ได้ติดตั้ง|ไม่ติดตั้ง|ยังไม่ติดตั้ง|ไม่มี|ไม่รองรับ/.test(s)) return "None";
+  if (/(edr|xdr)\b|\b(defender for endpoint|crowdstrike|sentinelone|vision one|intercept x|cortex|carbon black|cybereason|wazuh)\b/.test(s)) return "EDR / XDR";
+  if (/anti-?\s?virus|แอนตี้ไวรัส|แอนติไวรัส|\b(av|defender|apex one|kaspersky|eset|sophos|symantec|mcafee|trellix|bitdefender|avast|avg|clamav)\b/.test(s)) return "Antivirus";
+  return "Other";
 }
+const AV_GROUP_LABEL = {
+  "EDR / XDR": ["EDR / XDR", "EDR / XDR"],
+  Antivirus: ["Antivirus", "Antivirus"],
+  None: ["ไม่ได้ติดตั้ง / ไม่รองรับ", "Not installed / not supported"],
+  Other: ["อื่น ๆ", "Other"],
+};
+function activeAv() { return avFilter && avFilterDoc === docId ? avFilter : ""; }
+function avHits() {
+  const s = activeAv();
+  if (!s) return null;
+  return new Set(doc.nodes.filter((n) => {
+    const a = avOf(n);
+    if (s === NO_AV) return !a;
+    if (s.startsWith(AV_GROUP_PREFIX)) return avFamily(a) === s.slice(AV_GROUP_PREFIX.length);
+    return a === s;
+  }).map((n) => n.id));
+}
+// devices that pass every filter in use, or null when none is
+function filterHits() {
+  const sets = [siteHits(), osHits(), avHits()].filter(Boolean);
+  return sets.length ? new Set([...sets[0]].filter((id) => sets.every((x) => x.has(id)))) : null;
+}
+const viewHits = () => searchHits || filterHits();
 const OS_GROUP_LABEL = {
   "Windows Server": ["Windows Server", "Windows Server"],
   Windows: ["Windows", "Windows"],
@@ -2094,14 +2126,43 @@ function osFilterHtml() {
   }
   if (none) h += `<option value="${NO_OS}"${cur === NO_OS ? " selected" : ""}>${L("ยังไม่ระบุ OS", "No OS filled in")} (${none})</option>`;
   h += `</select></div>`;
-  if (!cur) return h;
-  const hits = osHits();
-  const site = siteHits();
-  const list = doc.nodes.filter((n) => hits.has(n.id) && (!site || site.has(n.id))).sort((a, b) => (a.name || "").localeCompare(b.name || "", "th"));
-  h += `<div class="f full"><div class="list">`;
-  if (!list.length) h += `<p class="muted" style="margin:0;font-size:12.5px">${L("ไม่มีอุปกรณ์ที่ตรงกับตัวกรอง OS นี้", "No devices match this OS filter")}</p>`;
+  return h;
+}
+function avFilterHtml() {
+  const exact = new Map(), groups = new Map();
+  let none = 0;
+  for (const n of doc.nodes) {
+    const a = avOf(n);
+    if (!a) { none++; continue; }
+    exact.set(a, (exact.get(a) || 0) + 1);
+    const g = avFamily(a);
+    groups.set(g, (groups.get(g) || 0) + 1);
+  }
+  const cur = activeAv();
+  let h = `<div class="f full"><label for="f_avfilter">${L("กรองตาม Protection (Antivirus / EDR)", "Filter by protection (antivirus / EDR)")}</label><select id="f_avfilter" data-avfilter>`;
+  h += `<option value="">${L("— ทั้งหมด —", "— all —")} (${doc.nodes.length})</option>`;
+  if (groups.size) {
+    h += `<optgroup label="${L("กลุ่ม", "Group")}">`;
+    for (const g of Object.keys(AV_GROUP_LABEL)) {
+      if (!groups.has(g)) continue;
+      const v = AV_GROUP_PREFIX + g;
+      h += `<option value="${esc(v)}"${v === cur ? " selected" : ""}>${esc(L(...AV_GROUP_LABEL[g]))} (${groups.get(g)})</option>`;
+    }
+    h += `</optgroup><optgroup label="${L("ผลิตภัณฑ์", "Product")}">`;
+    for (const [a, c] of [...exact].sort((x, y) => x[0].localeCompare(y[0], "th"))) h += `<option value="${esc(a)}"${a === cur ? " selected" : ""}>${esc(a)} (${c})</option>`;
+    h += `</optgroup>`;
+  }
+  if (none) h += `<option value="${NO_AV}"${cur === NO_AV ? " selected" : ""}>${L("ยังไม่ระบุ Antivirus / EDR", "No antivirus / EDR filled in")} (${none})</option>`;
+  return h + `</select></div>`;
+}
+// The devices that pass all the filters, listed once below them
+function filterListHtml() {
+  const hits = filterHits();
+  if (!hits) return "";
+  const list = doc.nodes.filter((n) => hits.has(n.id)).sort((a, b) => (a.name || "").localeCompare(b.name || "", "th"));
+  let h = `<div class="f full"><p class="muted" style="margin:0 0 4px;font-size:12.5px">${list.length ? L(`ตรงกับตัวกรอง ${list.length} เครื่อง`, `${list.length} matching`) : L("ไม่มีอุปกรณ์ที่ตรงกับตัวกรอง", "No devices match the filters")}</p><div class="list">`;
   for (const n of list) {
-    const sub = [TYPES[n.type].label, n.os, n.ip].filter(Boolean).join(" · ");
+    const sub = [TYPES[n.type].label, activeOs() && n.os, activeAv() && n.antivirus, n.ip].filter(Boolean).join(" · ");
     h += `<button class="btn" data-goto-node="${n.id}" style="justify-content:flex-start;width:100%;white-space:normal;text-align:left;gap:10px"><span class="dot" style="background:${nodeColor(n)};width:10px;height:10px;border-radius:3px;flex:none"></span><span style="min-width:0"><b>${esc(n.name || TYPES[n.type].label)}</b><br><small class="muted">${esc(sub)}</small></span></button>`;
   }
   return h + `</div></div>`;
@@ -2116,15 +2177,7 @@ function siteFilterHtml() {
   for (const [s, c] of [...counts].sort((a, b) => a[0].localeCompare(b[0], "th"))) h += `<option value="${esc(s)}"${s === cur ? " selected" : ""}>${esc(s)} (${c})</option>`;
   if (none) h += `<option value="${NO_SITE}"${cur === NO_SITE ? " selected" : ""}>${L("ยังไม่ระบุสถานที่", "No site filled in")} (${none})</option>`;
   h += `</select></div>`;
-  if (!cur) return h;
-  const hits = siteHits(), os = osHits(), list = doc.nodes.filter((n) => hits.has(n.id) && (!os || os.has(n.id))).sort((a, b) => (a.name || "").localeCompare(b.name || "", "th"));
-  h += `<div class="f full"><div class="list">`;
-  if (!list.length) h += `<p class="muted" style="margin:0;font-size:12.5px">${L("ไม่มีอุปกรณ์ที่สถานที่นี้", "No devices at this site")}</p>`;
-  for (const n of list) {
-    const sub = [TYPES[n.type].label, n.ip].filter(Boolean).join(" · ");
-    h += `<button class="btn" data-goto-node="${n.id}" style="justify-content:flex-start;width:100%;white-space:normal;text-align:left;gap:10px"><span class="dot" style="background:${nodeColor(n)};width:10px;height:10px;border-radius:3px;flex:none"></span><span style="min-width:0"><b>${esc(n.name || TYPES[n.type].label)}</b><br><small class="muted">${esc(sub)}</small></span></button>`;
-  }
-  return h + `</div></div>`;
+  return h;
 }
 function linkRow(l, selfId) {
   const mine = l.from === selfId;
@@ -2238,7 +2291,7 @@ function renderInspector() {
     const counts = {};
     for (const n of doc.nodes) counts[n.type] = (counts[n.type] || 0) + 1;
     h += `<div class="insp-head"><div><h2>${esc(doc.title)}</h2><small>${L("อุปกรณ์", "Devices")} ${doc.nodes.length} · ${L("สาย", "Links")} ${doc.links.length} · ${L("โซน", "Zones")} ${doc.zones.length}</small></div></div>`;
-    if (doc.nodes.length) h += `<div class="fields">${siteFilterHtml()}${osFilterHtml()}</div>`;
+    if (doc.nodes.length) h += `<div class="fields">${siteFilterHtml()}${osFilterHtml()}${avFilterHtml()}${filterListHtml()}</div>`;
     if (doc.nodes.length) {
       h += `<div class="sec">${L("อุปกรณ์ในผัง", "Devices in this diagram")}</div><div class="stats">`;
       for (const [k, t] of Object.entries(TYPES)) if (counts[k]) h += `<div class="t"><span class="dot" style="background:${CATS[t.cat].color}"></span>${esc(t.label)}</div><div class="n">${counts[k]}</div>`;
@@ -2289,11 +2342,13 @@ function setPanel(which, state) {
   requestAnimationFrame(updateScrollbars);
 }
 const setInspectorOpen = (open) => setPanel("insp", open ? "open" : "closed");
+// The filters only change what this tab shows, never the diagram
+const isViewFilter = (el) => el.dataset.sitefilter != null || el.dataset.osfilter != null || el.dataset.avfilter != null;
 // Read-only accounts see the same panel with every control locked and the edit buttons removed.
 function lockInspector() {
   if (canEdit) return;
   for (const el of inspector.querySelectorAll("input,select,textarea")) {
-    if (el.dataset.sitefilter != null || el.dataset.osfilter != null) continue;
+    if (isViewFilter(el)) continue;
     if (el.tagName === "SELECT" || el.type === "color" || el.type === "checkbox") el.disabled = true; else el.readOnly = true;
   }
   for (const b of inspector.querySelectorAll("button")) if (!b.dataset.pick && !b.dataset.gotoLink && !b.dataset.gotoNode && !b.dataset.panel) b.hidden = true;
@@ -2301,10 +2356,11 @@ function lockInspector() {
 
 inspector.addEventListener("change", (e) => {
   if (e.target.dataset.sitefilter != null) { siteFilter = e.target.value; siteFilterDoc = docId; render(); renderInspector(); return; }
-  if (e.target.dataset.osfilter != null) { osFilter = e.target.value; osFilterDoc = docId; render(); renderInspector(); }
+  if (e.target.dataset.osfilter != null) { osFilter = e.target.value; osFilterDoc = docId; render(); renderInspector(); return; }
+  if (e.target.dataset.avfilter != null) { avFilter = e.target.value; avFilterDoc = docId; render(); renderInspector(); }
 });
 let editSnapshot = null;
-inspector.addEventListener("focusin", (e) => { if (e.target.matches("input,select,textarea") && e.target.dataset.sitefilter == null && e.target.dataset.osfilter == null) editSnapshot = JSON.stringify(doc); });
+inspector.addEventListener("focusin", (e) => { if (e.target.matches("input,select,textarea") && !isViewFilter(e.target)) editSnapshot = JSON.stringify(doc); });
 inspector.addEventListener("focusout", () => {
   if (editSnapshot && editSnapshot !== JSON.stringify(doc)) { undoStack.push(editSnapshot); redoStack = []; updateUndoButtons(); }
   editSnapshot = null;
