@@ -142,6 +142,7 @@ async function api(req, res, parts) {
       }
       return send(res, 404, { error: "not found" });
     }
+    if (parts[1] === "auth" && parts[2] === "session" && parts.length === 3 && req.method === "GET") return send(res, 200, { active: auth.sessionActive(req) });
     me = auth.currentUser(req, res);
     if (!me) return send(res, 401, auth.hasUsers() ? { error: "login_required" } : { error: "login_required", hasUsers: false });
     if (parts[1] === "me") {

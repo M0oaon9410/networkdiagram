@@ -334,6 +334,8 @@ body.insp-hidden { --insp-w: 0px; }
 }
 @media (max-width: 860px) { .user-row { grid-template-columns: 1fr; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+/* the copy kept in this browser stays hidden until the server says who is signed in */
+body.checking :is(#world,#inspector,#docTitle){visibility:hidden}
 </style>
 
 <div class="app">
@@ -827,6 +829,7 @@ function markSaved(json, rev) {
 function isDirty() { return serverMode() && savedJson != null && JSON.stringify(doc) !== savedJson; }
 // All tabs share one copy, so a tab with nothing unsaved leaves another tab's unsaved work in place.
 function stash() {
+  if (sessionOver) return;
   const dirty = isDirty();
   try {
     if (!dirty && serverMode()) {
@@ -928,9 +931,50 @@ async function apiFetch(path, opts = {}) {
   if (o.method && o.method !== "GET") o.headers["X-NetPlan"] = "1";
   if (o.body !== undefined && typeof o.body !== "string") { o.body = JSON.stringify(o.body); o.headers["Content-Type"] = "application/json"; }
   const r = await fetch("api/" + path, o);
-  if (r.status === 401 && authOn && !path.startsWith("auth/")) { me = null; showAuth("login", { th: "หมดเวลาการเข้าใช้งาน กรุณาเข้าสู่ระบบอีกครั้ง", en: "Your session ended. Please sign in again.", kind: "err" }); }
+  if (r.status === 401 && authOn && !path.startsWith("auth/")) endSession();
+  else if (r.ok) lastApiAt = Date.now();
   return r;
 }
+
+/* ---------- End of session ----------
+   When the session is over (idle too long, signed out elsewhere, account removed) nothing of the diagram
+   may stay behind the sign-in screen: the copy in this browser is deleted, unsaved edits included, and the
+   page reloads so that nothing is left in memory either. */
+const ENDED_KEY = "netplan.ended";
+let lastApiAt = 0, sessionOver = false;
+function wipeLocal() {
+  clearTimeout(saveTimer);
+  for (const k of [LS_KEY, CLIP_KEY]) try { localStorage.removeItem(k); } catch (e) {}
+}
+function endSession() {
+  if (sessionOver) return;
+  if (!me) { wipeLocal(); return; } // still starting up: boot() shows the sign-in screen
+  sessionOver = true; me = null; savedJson = null; // no "unsaved changes" question on the way out
+  wipeLocal();
+  try { sessionStorage.setItem(ENDED_KEY, "1"); } catch (e) {}
+  location.replace(location.pathname);
+}
+// Asking does not extend the session, so a tab nobody is using still finds out that it ended.
+async function checkSession() {
+  if (!me || sessionOver) return;
+  try {
+    const r = await fetch("api/auth/session", { cache: "no-store", credentials: "same-origin" });
+    if (r.ok && (await r.json()).active === false) endSession();
+  } catch (e) {}
+}
+setInterval(checkSession, 60e3);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) checkSession(); });
+window.addEventListener("pageshow", (e) => { if (e.persisted) checkSession(); });
+// another tab signed out or was signed out
+window.addEventListener("storage", (e) => { if (e.key === LS_KEY && e.newValue === null) checkSession(); });
+// Long edits without a save are still work: let the server know now and then, so they are not cut off.
+const KEEP_ALIVE_MS = 5 * 60e3;
+function noteActivity() {
+  if (!me || sessionOver || Date.now() - lastApiAt < KEEP_ALIVE_MS) return;
+  lastApiAt = Date.now();
+  apiFetch("me").catch(() => {});
+}
+for (const t of ["pointerdown", "pointermove", "wheel", "keydown", "input"]) document.addEventListener(t, noteActivity, { capture: true, passive: true });
 
 /* ---------- Working together ----------
    Several people can edit one diagram. A save that started from an older revision is refused by the
@@ -1124,7 +1168,7 @@ function openLive(id) {
   // the browser retries a dropped stream by itself, but gives up after an error reply (e.g. signed out)
   es.onerror = () => {
     if (es.readyState !== EventSource.CLOSED || live !== es) return;
-    live = null; others = []; updatePeers(); render();
+    live = null; others = []; updatePeers(); render(); checkSession();
     setTimeout(() => { if (liveFor === id && !live && docId === id) openLive(id); }, 10000);
   };
 }
@@ -1968,7 +2012,7 @@ function langsField(list) {
 }
 // Antivirus / EDR products, grouped like the OS list; "Other" keeps free text (older values show there)
 const AV_GROUPS = [
-  ["EDR / XDR", ["Microsoft Defender for Endpoint", "CrowdStrike Falcon", "SentinelOne Singularity", "Trend Micro Vision One", "Sophos Intercept X", "Palo Alto Cortex XDR", "Cisco Secure Endpoint", "Trellix Endpoint Security (HX)", "Bitdefender GravityZone", "ESET PROTECT / ESET Inspect", "Kaspersky Endpoint Detection and Response", "Symantec Endpoint Security (Broadcom)", "VMware Carbon Black", "Fortinet FortiEDR", "Check Point Harmony Endpoint", "Cybereason", "Elastic Security", "Wazuh"]],
+  ["EDR / XDR", ["Microsoft Defender for Endpoint", "CrowdStrike Falcon", "SentinelOne Singularity", "Trend Micro Vision One", "Sophos Intercept X", "Palo Alto Cortex XDR", "Cisco Secure Endpoint", "Trellix EDR", "Bitdefender GravityZone", "ESET PROTECT / ESET Inspect", "Kaspersky Endpoint Detection and Response", "Symantec Endpoint Security (Broadcom)", "VMware Carbon Black", "Fortinet FortiEDR", "Check Point Harmony Endpoint", "Cybereason", "Elastic Security", "Wazuh"]],
   ["Antivirus", ["Microsoft Defender Antivirus", "Trend Micro Apex One", "Kaspersky Endpoint Security", "ESET Endpoint Security", "Sophos Endpoint", "Symantec Endpoint Protection", "McAfee / Trellix ENS", "Bitdefender Endpoint Security", "Avast / AVG Business", "ClamAV"]],
   ["None", ["Not installed", "Not supported (network device / appliance)"]],
 ];
@@ -3834,7 +3878,7 @@ $("#authCard").addEventListener("click", async (e) => {
   if (g.dataset.go === "reload") { location.replace(location.pathname + location.hash); return; }
   if (g.dataset.go === "dlcodes") { saveFile("AON-recovery-codes.txt", recoveryText(authView.codes), "text/plain;charset=utf-8"); return; }
   if (g.dataset.go === "copycodes") { try { await navigator.clipboard.writeText(recoveryText(authView.codes)); toast(L("คัดลอกแล้ว", "Copied")); } catch (err) { toast(L("คัดลอกไม่ได้ กรุณาจดเอง", "Couldn't copy. Please write them down.")); } return; }
-  if (g.dataset.go === "logout") { await postJson("auth/logout", {}); try { localStorage.removeItem(LS_KEY); } catch (err) {} location.replace(location.pathname); return; }
+  if (g.dataset.go === "logout") { await postJson("auth/logout", {}); sessionOver = true; wipeLocal(); location.replace(location.pathname); return; }
   if (g.dataset.go === "resend") {
     const r = await postJson("auth/resend", { email });
     showAuth("login", r.ok ? (r.j.mailReady ? { th: "ส่งอีเมลยืนยันใหม่แล้ว กรุณาตรวจสอบกล่องจดหมาย (และโฟลเดอร์สแปม)", en: "We sent a new verification e-mail. Check your inbox (and spam folder).", kind: "ok" } : { th: "ระบบยังไม่ได้ตั้งค่าการส่งอีเมล กรุณาติดต่อผู้ดูแลระบบให้ยืนยันบัญชีให้", en: "E-mail sending isn't set up yet. Please ask an admin to verify your account.", kind: "err" }) : errNote(r.j.error), { email });
@@ -3916,7 +3960,7 @@ $("#userMenuBody").addEventListener("click", async (e) => {
     if (!okToLeave()) return;
     savedJson = null;
     await postJson("auth/logout", {});
-    try { localStorage.removeItem(LS_KEY); } catch (err) {}
+    sessionOver = true; wipeLocal();
     location.replace(location.pathname); return;
   }
   if (b.dataset.um === "password") return openPassword();
@@ -4235,6 +4279,8 @@ function boot() {
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem(LS_KEY) || "null"); } catch (e) {}
   try { doc = saved && saved.doc ? normalize(saved.doc) : sample(); docId = saved?.docId || null; } catch (e) { doc = sample(); }
+  document.body.classList.toggle("checking", !!docId);
+  const reveal = () => document.body.classList.remove("checking");
   $("#docTitle").value = doc.title;
   applyLang(); bindPalette(); setMode("select"); renderInspector(); updateUndoButtons();
   requestAnimationFrame(fit);
@@ -4253,14 +4299,19 @@ function boot() {
       let r;
       try { r = await apiFetch("me"); } catch (e) { setPill(L("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้", "Can't reach the server"), false); return; }
       if (r.status === 401) {
+        // signed out: whatever an earlier session left in this browser is gone, on screen too
+        doc = sample(); docId = null; sel = null; saved = null; undoStack = []; redoStack = [];
+        afterDocSwap(); fit(); wipeLocal();
+        let ended = false;
+        try { ended = sessionStorage.getItem(ENDED_KEY) === "1"; sessionStorage.removeItem(ENDED_KEY); } catch (e) {}
         const j = await r.json().catch(() => ({}));
         if (j.hasUsers === false) return showAuth("register", null, { first: true });
-        return showAuth("login", vNote);
+        return showAuth("login", vNote || (ended ? { th: "หมดเวลาการเข้าใช้งาน กรุณาเข้าสู่ระบบอีกครั้ง", en: "Your session ended. Please sign in again.", kind: "err" } : null));
       }
       me = await r.json();
       if (me.mfaSetupRequired) return startMfaSetup(false);
       if (me.role === "pending") return showAuth("pending");
-      applyRole();
+      reveal(); applyRole();
       if (vNote) toast(L(vNote.th, vNote.en));
     }
     $("#filesBtn").hidden = false;
@@ -4291,7 +4342,7 @@ function boot() {
         await createOnServer(doc, true);
       }
     } catch (e) { setPill(L("เชื่อมต่อเซิร์ฟเวอร์ไม่ได้", "Can't reach the server"), false); }
-  });
+  }).finally(() => { if ($("#authScreen").hidden || !docId) reveal(); }); // not behind a password-reset or approval screen
 }
 boot();
 })();

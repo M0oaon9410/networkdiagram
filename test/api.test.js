@@ -353,3 +353,18 @@ test("idle session ends after SESSION_IDLE_MS", async (t) => {
   await new Promise((r) => setTimeout(r, 350));
   assert.equal((await admin.get("/api/me")).status, 401);
 });
+
+test("asking whether the session is active does not extend it", async (t) => {
+  const srv = await startServer({ env: { SESSION_IDLE_MS: "600" } });
+  t.after(srv.stop);
+  const admin = await signUpAdmin(srv.base);
+  const active = async (c) => (await c.get("/api/auth/session")).body.active;
+  assert.equal(await active(client(srv.base)), false);
+  assert.equal((await admin.get("/api/me")).status, 200);
+  const first = await admin.get("/api/auth/session");
+  assert.deepEqual([first.status, first.body, first.headers.get("set-cookie")], [200, { active: true }, null]);
+  // keep asking past the idle limit: it must still run out
+  for (let i = 0; i < 8; i++) { await new Promise((r) => setTimeout(r, 100)); await active(admin); }
+  assert.equal(await active(admin), false);
+  assert.equal((await admin.get("/api/me")).status, 401);
+});
